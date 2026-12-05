@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
 from typing import Any
 
+from .accounts import AccountStore
 from .client import ModelManagerClient, integration_snippets
 from .config import load_config
 from .daemon import (
@@ -44,6 +46,7 @@ def main(argv: list[str] | None = None) -> int:
     p_srch.add_argument("--include-incompatible", action="store_true", help="Include models that exceed current hardware")
     p_srch.add_argument("--max-vram", type=int, default=None)
     p_srch.add_argument("--limit", type=int, default=12)
+    p_srch.add_argument("--account", default=None, help="Stored account alias, username, or label for HF Hub auth")
 
     p_ens = sub.add_parser("ensure-task", help="Reuse or start the best local model for a task")
     p_ens.add_argument("task")
@@ -68,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pull.add_argument("source_uri", help="hf://org/repo:file, ollama://name:tag, or https://...")
     p_pull.add_argument("--modality", default=None)
     p_pull.add_argument("--filename", default=None)
+    p_pull.add_argument("--account", default=None, help="Stored account alias, username, or label for Hugging Face auth")
     p_pull.add_argument("--execute", action="store_true")
 
     p_quant = sub.add_parser("quantize", help="Quantize a local GGUF/ONNX model (dry-run unless --execute)")
@@ -107,8 +111,83 @@ def main(argv: list[str] | None = None) -> int:
     p_d.add_argument("--port", type=int, default=None)
     p_d.add_argument("--require-auth", action="store_true")
 
+    p_acc = sub.add_parser("accounts", help="Manage multi-account Hugging Face and custom endpoint credentials")
+    acc_sub = p_acc.add_subparsers(dest="acc_cmd", required=True)
+
+    p_acc_list = acc_sub.add_parser("list", help="List stored accounts with masked previews (never prints raw tokens)")
+    p_acc_list.add_argument("--provider", default=None)
+
+    p_acc_add = acc_sub.add_parser("add", help="Add or update an account (uses hidden prompt unless --token-env or --token-stdin)")
+    p_acc_add.add_argument("alias", help="Short account alias (e.g. personal, work)")
+    p_acc_add.add_argument("--provider", default="huggingface")
+    p_acc_add.add_argument("--token-env", default=None, help="Reference an environment variable (e.g. HF_TOKEN) instead of storing a token")
+    p_acc_add.add_argument("--token-stdin", action="store_true", help="Read token securely from stdin")
+    p_acc_add.add_argument("--username", default="")
+    p_acc_add.add_argument("--label", action="append", default=None, help="Attach a label (repeatable, e.g. --label work --label gated)")
+    p_acc_add.add_argument("--base-url", default="")
+    p_acc_add.add_argument("--default", dest="make_default", action="store_true", help="Make this the default account for its provider")
+
+    p_acc_def = acc_sub.add_parser("default", help="Switch the default account for a provider")
+    p_acc_def.add_argument("account", help="Account alias, username, or label")
+    p_acc_def.add_argument("--provider", default=None)
+
+    p_acc_lbl = acc_sub.add_parser("label", help="Add a label to an account")
+    p_acc_lbl.add_argument("account", help="Account alias, username, or label")
+    p_acc_lbl.add_argument("label")
+    p_acc_lbl.add_argument("--provider", default=None)
+
+    p_acc_unlbl = acc_sub.add_parser("unlabel", help="Remove a label from an account")
+    p_acc_unlbl.add_argument("account", help="Account alias, username, or label")
+    p_acc_unlbl.add_argument("label")
+    p_acc_unlbl.add_argument("--provider", default=None)
+
+    p_acc_rm = acc_sub.add_parser("remove", help="Remove a stored account")
+    p_acc_rm.add_argument("account", help="Account alias, username, or label")
+    p_acc_rm.add_argument("--provider", default=None)
+
     args = parser.parse_args(argv)
     cfg = load_config()
+
+    if args.cmd == "accounts":
+        store = AccountStore(state_dir=cfg.state_dir)
+        try:
+            if args.acc_cmd == "list":
+                _out({"status": "ok", **store.accounts_summary(provider=args.provider)})
+                return 0
+            if args.acc_cmd == "add":
+                token_val: str | None = None
+                if args.token_stdin:
+                    token_val = sys.stdin.read().strip() or None
+                elif not args.token_env:
+                    entered = getpass.getpass(f"Enter {args.provider} token for '{args.alias}' (leave blank to skip): ")
+                    token_val = entered.strip() or None
+                acc = store.upsert_account(
+                    alias=args.alias,
+                    provider=args.provider,
+                    token=token_val,
+                    token_env=args.token_env,
+                    username=args.username,
+                    labels=args.label,
+                    base_url=args.base_url,
+                    make_default=args.make_default,
+                )
+                _out({"status": "saved", "account": acc})
+                return 0
+            if args.acc_cmd == "default":
+                _out({"status": "ok", "account": store.set_default_account(args.account, provider=args.provider)})
+                return 0
+            if args.acc_cmd == "label":
+                _out({"status": "ok", "account": store.add_label(args.account, args.label, provider=args.provider)})
+                return 0
+            if args.acc_cmd == "unlabel":
+                _out({"status": "ok", "account": store.remove_label(args.account, args.label, provider=args.provider)})
+                return 0
+            if args.acc_cmd == "remove":
+                _out({"status": "removed", "account": store.remove_account(args.account, provider=args.provider)})
+                return 0
+        except (KeyError, ValueError) as exc:
+            _out({"status": "error", "error": str(exc)})
+            return 1
 
     if args.cmd == "daemon":
         if args.action == "foreground":
@@ -155,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
                     "only_compatible": str(not args.include_incompatible).lower(),
                     "max_vram_mb": args.max_vram,
                     "limit": args.limit,
+                    "account": args.account,
                 },
             )
         )
@@ -183,7 +263,13 @@ def main(argv: list[str] | None = None) -> int:
         _out(
             client.post(
                 "/api/v1/models/pull",
-                {"source_uri": args.source_uri, "modality": args.modality, "filename": args.filename, "dry_run": not args.execute},
+                {
+                    "source_uri": args.source_uri,
+                    "modality": args.modality,
+                    "filename": args.filename,
+                    "dry_run": not args.execute,
+                    "account": args.account,
+                },
                 timeout=900.0,
             )
         )

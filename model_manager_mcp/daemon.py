@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import psutil
 
+from .accounts import AccountStore
 from .catalog import deduplicate_models, find_models_for_task, scan_system_models
 from .config import ManagerConfig, load_config
 from .dashboard import DASHBOARD_HTML
@@ -101,6 +102,7 @@ class DaemonCore:
         return {
             "status": "ok",
             "config": self.cfg.to_safe_dict(),
+            "accounts": AccountStore(state_dir=self.cfg.state_dir).accounts_summary(),
             "ecosystem": eco,
             "hardware": telemetry,
             "runners_installed_count": len(installed_runners),
@@ -243,6 +245,12 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                 self._send_json(200, {"status": "ok", "queue": core.db.list_queue(active_only=True)})
                 return
 
+            if path == "/api/v1/accounts":
+                provider = qs.get("provider", [None])[0]
+                summary = AccountStore(state_dir=core.cfg.state_dir).accounts_summary(provider=provider)
+                self._send_json(200, {"status": "ok", **summary})
+                return
+
             if path == "/api/v1/tasks/resolve":
                 task = qs.get("task", ["llm"])[0]
                 runner = qs.get("runner", [None])[0]
@@ -267,6 +275,7 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                 prefer_installed = qs.get("prefer_installed_runners", ["false"])[0].lower() in ("1", "true", "yes")
                 max_vram = qs.get("max_vram_mb", [None])[0]
                 limit = int(qs.get("limit", ["15"])[0])
+                account = qs.get("account", [None])[0]
                 tel = core.supervisor.refresh_telemetry()
                 res = search_compatible_models(
                     core.cfg,
@@ -280,6 +289,7 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                     prefer_installed_runners=prefer_installed,
                     max_vram_mb=int(max_vram) if max_vram else None,
                     limit=limit,
+                    account=account,
                 )
                 self._send_json(200, res)
                 return
@@ -356,6 +366,7 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                         modality=body.get("modality"),
                         filename=body.get("filename"),
                         dry_run=bool(body.get("dry_run", True)),
+                        account=body.get("account"),
                     )
                     self._send_json(200, res)
                     return
@@ -527,6 +538,49 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                         actor=str(body.get("actor", "user")),
                     )
                     self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/accounts":
+                    store = AccountStore(state_dir=core.cfg.state_dir)
+                    action = str(body.get("action", "list")).strip().lower()
+                    provider = body.get("provider")
+                    target_alias = body.get("alias") or body.get("account")
+                    if action == "list":
+                        self._send_json(200, {"status": "ok", **store.accounts_summary(provider=provider)})
+                        return
+                    if action in ("upsert", "add"):
+                        labels = body.get("labels")
+                        if labels is None and body.get("label"):
+                            labels = [str(body["label"])]
+                        acc = store.upsert_account(
+                            alias=str(target_alias or ""),
+                            provider=str(provider or "huggingface"),
+                            token=body.get("token"),
+                            token_env=body.get("token_env"),
+                            username=str(body.get("username") or ""),
+                            labels=labels,
+                            base_url=str(body.get("base_url") or ""),
+                            make_default=bool(body.get("make_default", False)),
+                        )
+                        self._send_json(200, {"status": "saved", "account": acc})
+                        return
+                    if action in ("set_default", "default"):
+                        acc = store.set_default_account(str(target_alias or ""), provider=provider)
+                        self._send_json(200, {"status": "ok", "account": acc})
+                        return
+                    if action in ("add_label", "label"):
+                        acc = store.add_label(str(target_alias or ""), str(body.get("label") or ""), provider=provider)
+                        self._send_json(200, {"status": "ok", "account": acc})
+                        return
+                    if action in ("remove_label", "unlabel"):
+                        acc = store.remove_label(str(target_alias or ""), str(body.get("label") or ""), provider=provider)
+                        self._send_json(200, {"status": "ok", "account": acc})
+                        return
+                    if action in ("remove", "delete"):
+                        acc = store.remove_account(str(target_alias or ""), provider=provider)
+                        self._send_json(200, {"status": "removed", "account": acc})
+                        return
+                    self._send_json(400, {"status": "error", "error": f"Unknown accounts action '{action}'."})
                     return
 
                 self._send_json(404, {"status": "not_found", "path": path})

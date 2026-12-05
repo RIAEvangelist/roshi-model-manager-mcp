@@ -10,6 +10,7 @@ try:
 except ImportError:  # pragma: no cover - fallback for mcp 1.x
     from mcp.server.fastmcp import FastMCP as MCPServer  # type: ignore[assignment]
 
+from .accounts import AccountStore
 from .client import ModelManagerClient, integration_snippets
 from .config import load_config
 from .daemon import (
@@ -124,6 +125,7 @@ def search_compatible_models(
     prefer_installed_runners: bool = False,
     max_vram_mb: int | None = None,
     limit: int = 12,
+    account: str | None = None,
 ) -> str:
     """Search local, curated, and live Hugging Face Hub models that match a specific need AND work on this machine's exact GPUs, RAM, disk, and runner setup.
 
@@ -141,6 +143,7 @@ def search_compatible_models(
                 "prefer_installed_runners": str(prefer_installed_runners).lower(),
                 "max_vram_mb": max_vram_mb,
                 "limit": limit,
+                "account": account,
             },
             timeout=30.0,
         )
@@ -234,6 +237,7 @@ def manage_models(
     notes: str | None = None,
     delete_file: bool = False,
     dry_run: bool = True,
+    account: str | None = None,
 ) -> str:
     """List, pull (hf://, ollama://, https://), tag, locally quantize (GGUF/ONNX), or remove local models."""
     act = (action or "list").strip().lower()
@@ -248,7 +252,13 @@ def manage_models(
         return _fmt(
             _client().post(
                 "/api/v1/models/pull",
-                {"source_uri": source_uri, "modality": modality, "filename": filename, "dry_run": dry_run},
+                {
+                    "source_uri": source_uri,
+                    "modality": modality,
+                    "filename": filename,
+                    "dry_run": dry_run,
+                    "account": account,
+                },
                 timeout=900.0,
             )
         )
@@ -477,6 +487,88 @@ def manage_leases_and_queue(
 def get_model_logs(instance_id: str, lines: int = 80) -> str:
     """Tail recent stdout/stderr logs for a managed model instance."""
     return _fmt(_client().get("/api/v1/models/logs", {"instance_id": instance_id, "lines": lines}))
+
+
+@mcp.tool()
+def list_accounts(provider: str | None = None) -> str:
+    """List configured Hugging Face (and custom endpoint) accounts with masked token previews and active auth status.
+
+    Never returns raw tokens or API keys — only masked previews (e.g. `hf_...abcd`) and boolean flags.
+    """
+    store = AccountStore(state_dir=load_config().state_dir)
+    return _fmt({"status": "ok", **store.accounts_summary(provider=provider)})
+
+
+@mcp.tool()
+def manage_accounts(
+    action: str = "list",
+    alias: str | None = None,
+    provider: str = "huggingface",
+    token: str | None = None,
+    token_env: str | None = None,
+    username: str = "",
+    label: str | None = None,
+    base_url: str = "",
+    make_default: bool = False,
+) -> str:
+    """Manage multi-account credentials (Hugging Face primary, plus custom OpenAI-compatible endpoints).
+
+    Actions: list, add (or upsert), set_default (or default), add_label (or label),
+    remove_label (or unlabel), remove (or delete).
+
+    SECURITY: Never returns raw tokens. Prefer referencing an environment variable (`token_env`),
+    running `roshi-models accounts add <alias>` (hidden `getpass` prompt), connecting Hugging Face
+    in Antigravity's `Accounts` tab (`auth.json`), or storing `HF_TOKEN` in `~/.env` rather than
+    pasting raw tokens into chat.
+    """
+    store = AccountStore(state_dir=load_config().state_dir)
+    act = (action or "list").strip().lower()
+    prov_filter = None if (provider or "").strip().lower() in ("", "all") else provider
+    try:
+        if act == "list":
+            return _fmt({"status": "ok", **store.accounts_summary(provider=prov_filter)})
+        if act in ("add", "upsert"):
+            if not alias:
+                return _fmt({"status": "error", "error": "alias is required for add/upsert."})
+            acc = store.upsert_account(
+                alias=alias,
+                provider=provider or "huggingface",
+                token=token,
+                token_env=token_env,
+                username=username,
+                labels=[label] if label else None,
+                base_url=base_url,
+                make_default=make_default,
+            )
+            return _fmt(
+                {
+                    "status": "saved",
+                    "account": acc,
+                    "security_note": (
+                        "Prefer token_env, `roshi-models accounts add <alias>` (hidden input), "
+                        "Antigravity's Accounts tab, or ~/.env over pasting raw tokens in chat."
+                    ),
+                }
+            )
+        if act in ("default", "set_default"):
+            if not alias:
+                return _fmt({"status": "error", "error": "alias (or username/label) is required for set_default."})
+            return _fmt({"status": "ok", "account": store.set_default_account(alias, provider=prov_filter)})
+        if act in ("label", "add_label"):
+            if not alias or not label:
+                return _fmt({"status": "error", "error": "alias and label are required for add_label."})
+            return _fmt({"status": "ok", "account": store.add_label(alias, label, provider=prov_filter)})
+        if act in ("unlabel", "remove_label"):
+            if not alias or not label:
+                return _fmt({"status": "error", "error": "alias and label are required for remove_label."})
+            return _fmt({"status": "ok", "account": store.remove_label(alias, label, provider=prov_filter)})
+        if act in ("remove", "delete"):
+            if not alias:
+                return _fmt({"status": "error", "error": "alias is required for remove."})
+            return _fmt({"status": "removed", "account": store.remove_account(alias, provider=prov_filter)})
+        return _fmt({"status": "error", "error": f"Unknown action '{action}'."})
+    except (KeyError, ValueError) as exc:
+        return _fmt({"status": "error", "error": str(exc)})
 
 
 

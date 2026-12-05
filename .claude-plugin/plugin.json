@@ -1,6 +1,6 @@
 {
   "name": "roshi-model-manager-mcp",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.",
   "author": {
     "name": "RIAEvangelist (Roshi)",

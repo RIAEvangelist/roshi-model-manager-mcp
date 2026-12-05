@@ -189,10 +189,17 @@ def evaluate_hardware_fit(
     }
 
 
-def _query_huggingface_hub(need: str, modality: str, limit: int = 16) -> tuple[list[dict[str, Any]], str | None]:
+def _query_huggingface_hub(
+    need: str,
+    modality: str,
+    limit: int = 16,
+    *,
+    state_dir: Any = None,
+    account: str | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
     """Query Hugging Face Hub API for matching open local models."""
     headers: dict[str, str] = {"Accept": "application/json"}
-    if tok := get_hf_token():
+    if tok := get_hf_token(account=account, state_dir=state_dir):
         headers["Authorization"] = f"Bearer {tok}"
 
     # Build a clean search phrase: keep meaningful terms, encourage GGUF/ONNX for LLM/decision
@@ -303,6 +310,7 @@ def search_compatible_models(
     prefer_installed_runners: bool = False,
     max_vram_mb: int | None = None,
     limit: int = 15,
+    account: str | None = None,
 ) -> dict[str, Any]:
     """Search local, curated, and live Hugging Face Hub models tailored to a specific need & this machine's hardware."""
     resolved_mod, keywords = normalize_task(modality or need)
@@ -407,7 +415,13 @@ def search_compatible_models(
     online_error: str | None = None
     online_count = 0
     if include_online:
-        raw_items, online_error = _query_huggingface_hub(need, resolved_mod, limit=max(12, limit))
+        raw_items, online_error = _query_huggingface_hub(
+            need,
+            resolved_mod,
+            limit=max(12, limit),
+            state_dir=cfg.state_dir,
+            account=account,
+        )
         for item in raw_items:
             parsed = _parse_hf_candidate(item, resolved_mod)
             if not parsed:

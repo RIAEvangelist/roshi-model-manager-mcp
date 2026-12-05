@@ -6,13 +6,13 @@
   },
   "metadata": {
     "description": "Official plugin marketplace for Roshi's Model Manager MCP.",
-    "version": "0.1.1"
+    "version": "0.2.0"
   },
   "plugins": [
     {
       "name": "roshi-model-manager-mcp",
       "description": "100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.",
-      "version": "0.1.1",
+      "version": "0.2.0",
       "source": "./"
     }
   ]

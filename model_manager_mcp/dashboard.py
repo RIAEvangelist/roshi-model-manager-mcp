@@ -137,7 +137,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <div id="taskResult" class="empty">Describe any need to discover compatible models automatically filtered for your GPUs, RAM, disk, and runners.</div>
     </div>
 
-    <!-- 4. Runners & Live Event Feed -->
+    <!-- 4. Hugging Face Accounts & Credentials -->
+    <div class="card">
+      <h2>
+        <span>Hugging Face Accounts &amp; Credentials</span>
+        <span id="hfAuthBadge" class="pill">Checking...</span>
+      </h2>
+      <div id="accountsBox" class="empty">Loading credential status...</div>
+    </div>
+
+    <!-- 5. Runners & Live Event Feed -->
     <div class="grid-2">
       <div class="card">
         <h2><span>Runner Adapters</span><span id="runnerCount" class="pill">0</span></h2>
@@ -221,11 +230,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     async function refreshAll() {
       try {
-        const [st, rn] = await Promise.all([
+        const [st, rn, ac] = await Promise.all([
           fetch('/api/v1/status').then(r => r.json()),
           fetch('/api/v1/runners').then(r => r.json()),
+          fetch('/api/v1/accounts').then(r => r.json()).catch(() => null),
         ]);
         renderStatus(st);
+        if (ac) renderAccounts(ac);
         const runners = rn.runners || [];
         document.getElementById('runnerCount').textContent = runners.filter(r => r.installed).length + '/' + runners.length + ' installed';
         document.getElementById('runnersTable').innerHTML = `<table><thead><tr><th>Runner</th><th>Status</th><th>Modalities</th></tr></thead><tbody>` +
@@ -234,6 +245,41 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       } catch (e) {
         document.getElementById('liveDot').classList.add('offline');
       }
+    }
+
+    function renderAccounts(data) {
+      const badge = document.getElementById('hfAuthBadge');
+      if (data.hf_token_configured) {
+        badge.className = 'pill ok';
+        badge.textContent = `HF Auth Ready · ${data.hf_token_source || 'configured'} (${data.hf_token_preview || '***'})`;
+      } else {
+        badge.className = 'pill';
+        badge.textContent = 'Public Hub Only (No HF Token)';
+      }
+      const list = data.accounts || [];
+      const selectorNote = data.active_account_selector
+        ? `<div class="muted" style="font-size:12px;margin-bottom:8px;">Active account selector env: <span class="pill accent">${esc(data.active_account_selector)}</span></div>`
+        : '';
+      const hint = '<div class="muted" style="font-size:12px;margin-top:8px;">Add tokens securely via CLI <code>roshi-models accounts add &lt;alias&gt;</code>, Antigravity\'s <strong>Accounts</strong> tab, or <code>~/.env</code>. Raw tokens are never displayed.</div>';
+      if (list.length === 0) {
+        document.getElementById('accountsBox').innerHTML = selectorNote + '<div class="empty">No stored accounts in <code>accounts.json</code> yet.</div>' + hint;
+        return;
+      }
+      document.getElementById('accountsBox').innerHTML = selectorNote +
+        `<table><thead><tr><th>Alias</th><th>Provider</th><th>User</th><th>Labels</th><th>Token</th><th>Actions</th></tr></thead><tbody>` +
+        list.map(a => `<tr>
+          <td><strong>${esc(a.alias)}</strong> ${a.is_default ? '<span class="pill ok">DEFAULT</span>' : ''}</td>
+          <td class="mono">${esc(a.provider)}</td>
+          <td class="mono muted">${esc(a.username || '-')}</td>
+          <td>${(a.labels || []).map(l => `<span class="pill accent">${esc(l)}</span>`).join(' ') || '<span class="muted">-</span>'}</td>
+          <td class="mono">${a.token_configured ? `<span class="pill ok">${esc(a.token_preview || '***')}</span>` : '<span class="pill warn">missing</span>'}${a.token_env ? ` <span class="muted">(${esc(a.token_env)})</span>` : ''}</td>
+          <td>${a.is_default ? '<span class="muted">active</span>' : `<button onclick="setDefaultAccount('${esc(a.alias)}','${esc(a.provider)}')">Set Default</button>`}</td>
+        </tr>`).join('') + '</tbody></table>' + hint;
+    }
+
+    async function setDefaultAccount(alias, provider) {
+      await fetch('/api/v1/accounts', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: 'set_default', alias, provider})});
+      refreshAll();
     }
 
     async function stopInstance(id) {

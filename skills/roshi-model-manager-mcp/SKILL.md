@@ -38,6 +38,12 @@ Centralized 100% local control plane for every local AI model and runner on your
 - `manage_leases_and_queue(action="acquire_lease"|"release_lease"|"pin"|"unpin"|"enqueue"|"propose_memory_plan"|"approve_external_stop", ...)` coordinates multi-agent & multi-MCP GPU sharing.
 - `manage_daemon(action="dashboard_url"|"install_autostart"|"snippets")` opens the live zero-Node localhost dashboard (`http://127.0.0.1:8780/`), configures optional OS login auto-start, or prints drop-in HTTP snippets for sibling Roshi MCPs.
 
+## 5. Multi-Account Hugging Face Credentials (`auth.json`, CLI & `~/.env`)
+
+- `list_accounts(provider=None)` and `manage_accounts(action="list"|"add"|"set_default"|"add_label"|"remove_label"|"remove", ...)` manage named Hugging Face (and custom endpoint) accounts with labels and default switching in `~/.roshi-model-manager-mcp/accounts.json` (`0600` on POSIX). Raw tokens are **never** returned — only masked previews (`hf_...abcd`) and `token_configured` flags.
+- Token resolution order: explicit `account` / `ROSHI_ACCOUNT` / `AGY_ACCOUNT` (matches alias, username, or label) -> active `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` / `HUGGINGFACE_TOKEN` env (including Antigravity's **Accounts** tab via `auth.json`) -> default stored account -> `~/.env` fallback.
+- For adding tokens safely without pasting secrets into chat, prefer Antigravity's **Accounts** tab (`auth.json`), `token_env` references, `~/.env`, or the CLI hidden prompt: `roshi-models accounts add <alias> [--label ...] [--default]`.
+
 <!-- ROSHI-ECOSYSTEM-INTEGRATION -->
 <!-- ROSHI-AGENT-BOARD-HERMES-V2 -->
 ## Roshi / TWiN Ecosystem & Hostname (`roshi.models.local`)

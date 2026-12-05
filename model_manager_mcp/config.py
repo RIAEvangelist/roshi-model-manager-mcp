@@ -107,6 +107,10 @@ class ManagerConfig:
         return self.state_dir / "settings.json"
 
     @property
+    def accounts_path(self) -> Path:
+        return self.state_dir / "accounts.json"
+
+    @property
     def daemon_pid_path(self) -> Path:
         return self.state_dir / "daemon.pid"
 
@@ -136,11 +140,16 @@ class ManagerConfig:
             p.mkdir(parents=True, exist_ok=True)
 
     def to_safe_dict(self) -> dict[str, Any]:
+        from .accounts import AccountStore, mask_token
+
+        store = AccountStore(state_dir=self.state_dir)
+        hf_tok, hf_source = store.resolve_token_with_source("huggingface")
         return {
             "vault_dir": str(self.vault_dir),
             "state_dir": str(self.state_dir),
             "cache_dir": str(self.cache_dir),
             "db_path": str(self.db_path),
+            "accounts_path": str(self.accounts_path),
             "daemon_host": self.daemon_host,
             "daemon_port": self.daemon_port,
             "daemon_base_url": self.daemon_base_url,
@@ -148,7 +157,10 @@ class ManagerConfig:
             "extra_scan_dirs": list(self.extra_scan_dirs),
             "vram_headroom_mb": self.vram_headroom_mb,
             "default_idle_ttl_sec": self.default_idle_ttl_sec,
-            "hf_token_configured": bool(get_hf_token()),
+            "hf_token_configured": bool(hf_tok),
+            "hf_token_source": hf_source,
+            "hf_token_preview": mask_token(hf_tok),
+            "hf_accounts_count": len(store.list_accounts(provider="huggingface")),
             "civitai_token_configured": bool(get_civitai_token()),
         }
 
@@ -208,14 +220,16 @@ def save_settings(cfg: ManagerConfig) -> None:
     cfg.settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def get_hf_token() -> str | None:
-    """Return Hugging Face token from environment without ever logging it."""
-    return (
-        os.environ.get("HF_TOKEN")
-        or os.environ.get("HUGGING_FACE_HUB_TOKEN")
-        or os.environ.get("HUGGINGFACE_TOKEN")
-        or None
-    )
+def get_hf_token(
+    account: str | None = None,
+    *,
+    state_dir: Path | None = None,
+    env_file: Path | None = None,
+) -> str | None:
+    """Resolve the active Hugging Face token via multi-account store, env, or `~/.env` without ever logging it."""
+    from .accounts import resolve_token
+
+    return resolve_token("huggingface", account=account, state_dir=state_dir, env_file=env_file)
 
 
 def get_civitai_token() -> str | None:

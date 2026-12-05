@@ -296,6 +296,7 @@ def pull_model(
     modality: str | None = None,
     filename: str | None = None,
     dry_run: bool = True,
+    account: str | None = None,
 ) -> dict[str, Any]:
     """Pull a local model from ollama://, hf://org/repo[:file], or direct https:// URL into ~/RoshiModels/."""
     uri = source_uri.strip()
@@ -322,7 +323,7 @@ def pull_model(
 
         if not filename:
             # Query HF repo files so user/AI can choose exact GGUF/ONNX file or full repo
-            headers = {"Authorization": f"Bearer {tok}"} if (tok := get_hf_token()) else {}
+            headers = {"Authorization": f"Bearer {tok}"} if (tok := get_hf_token(account=account, state_dir=cfg.state_dir)) else {}
             try:
                 r = httpx.get(f"https://huggingface.co/api/models/{repo_id}", headers=headers, timeout=10.0)
                 r.raise_for_status()
@@ -351,11 +352,20 @@ def pull_model(
             "download_url": download_url,
             "dest_path": str(dest_file),
             "modality": mod,
-            "auth_header_used": bool(get_hf_token()),
+            "auth_header_used": bool(get_hf_token(account=account, state_dir=cfg.state_dir)),
         }
         if dry_run:
             return {"status": "dry_run", "plan": plan}
-        return _download_direct_file(cfg, db, download_url, dest_file, mod, source="vault", extra_meta={"hf_repo": repo_id})
+        return _download_direct_file(
+            cfg,
+            db,
+            download_url,
+            dest_file,
+            mod,
+            source="vault",
+            extra_meta={"hf_repo": repo_id},
+            account=account,
+        )
 
     if uri.startswith("http://") or uri.startswith("https://"):
         fname = filename or Path(uri.split("?")[0]).name or "model.bin"
@@ -365,7 +375,7 @@ def pull_model(
         plan = {"source": "url", "download_url": uri, "dest_path": str(dest_file), "modality": mod}
         if dry_run:
             return {"status": "dry_run", "plan": plan}
-        return _download_direct_file(cfg, db, uri, dest_file, mod, source="vault")
+        return _download_direct_file(cfg, db, uri, dest_file, mod, source="vault", account=account)
 
     return {"status": "error", "error": "Unsupported source_uri. Use 'hf://org/repo:file', 'ollama://model:tag', or 'https://...'."}
 
@@ -378,10 +388,11 @@ def _download_direct_file(
     modality: str,
     source: str = "vault",
     extra_meta: dict[str, Any] | None = None,
+    account: str | None = None,
 ) -> dict[str, Any]:
     dest_file.parent.mkdir(parents=True, exist_ok=True)
     headers: dict[str, str] = {}
-    if "huggingface.co" in url and (tok := get_hf_token()):
+    if "huggingface.co" in url and (tok := get_hf_token(account=account, state_dir=cfg.state_dir)):
         headers["Authorization"] = f"Bearer {tok}"
     elif "civitai.com" in url and (ctok := get_civitai_token()):
         headers["Authorization"] = f"Bearer {ctok}"

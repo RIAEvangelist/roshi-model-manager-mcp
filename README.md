@@ -15,7 +15,7 @@
   <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/"><strong>Live Documentation Site</strong></a> ·
   <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/runners.html"><strong>Runners &amp; Decision Models</strong></a> ·
   <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/collaboration.html"><strong>Collaborative VRAM &amp; Dedup</strong></a> ·
-  <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/tools.html"><strong>15 MCP Tools &amp; Local API</strong></a> ·
+  <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/tools.html"><strong>17 MCP Tools &amp; Local API</strong></a> ·
   <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/setup.html"><strong>Setup &amp; CLI</strong></a>
 </p>
 
@@ -73,8 +73,26 @@ cd roshi-model-manager-mcp
 ## Storage Layout (Outside Source Repos)
 
 - **Canonical Model Vault:** `~/RoshiModels/`
-- **Private State, SQLite DB &amp; Logs:** `~/.roshi-model-manager-mcp/`
+- **Private State, SQLite DB, Accounts &amp; Logs:** `~/.roshi-model-manager-mcp/` (`accounts.json` written atomically with `0600` on POSIX)
 - **Runner Binaries &amp; Isolated Venvs:** `~/.cache/roshi-model-manager-mcp/`
+
+---
+
+## Hugging Face Multi-Account Credentials (Optional)
+
+Need gated weights (Llama, Gemma, Flux, Qwen) or higher Hub rate limits? Configure Hugging Face tokens safely via any of these paths (resolved in order: explicit `account` / `ROSHI_ACCOUNT` / `AGY_ACCOUNT` -> active `HF_TOKEN` env -> default stored account -> `~/.env` fallback):
+
+- **Antigravity `Accounts` Tab (`auth.json`):** Connect Hugging Face directly in the Plugins Manager **Accounts** tab (delivered as `HF_TOKEN` with multi-account `AGY_ACCOUNT` support).
+- **CLI (`roshi-models accounts`, hidden prompt):**
+  ```bash
+  roshi-models accounts add personal --label gated --default
+  roshi-models accounts add work --token-env HF_WORK_TOKEN --label work
+  roshi-models accounts list
+  roshi-models accounts default work
+  roshi-models accounts label work enterprise
+  ```
+- **MCP Tools:** `list_accounts()` and `manage_accounts(action="list"|"add"|"set_default"|"add_label"|"remove_label"|"remove", ...)` — strictly secret-safe (only masked previews like `hf_...abcd` and `token_configured` flags are ever returned; prefer `token_env`, CLI `accounts add`, Antigravity's Accounts tab, or `~/.env` rather than pasting raw tokens into chat).
+- **Dashboard:** View live Hugging Face auth status and switch default accounts at `http://127.0.0.1:8780/`.
 
 <!-- ROSHI-ECOSYSTEM-INTEGRATION -->
 <!-- ROSHI-AGENT-BOARD-HERMES-V2 -->
