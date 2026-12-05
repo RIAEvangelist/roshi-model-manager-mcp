@@ -1,0 +1,223 @@
+"""Configuration, paths, modality taxonomy, and secret-safe settings."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+DEFAULT_DAEMON_HOST = "127.0.0.1"
+DEFAULT_DAEMON_PORT = 8780
+
+CANONICAL_MODALITIES: tuple[str, ...] = (
+    "llm",
+    "vlm",
+    "decision",
+    "embedding",
+    "reranker",
+    "asr",
+    "diarization",
+    "tts",
+    "image",
+    "video",
+    "music",
+    "sound",
+    "multimodal",
+)
+
+TASK_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "llm": ("llm", "chat", "text", "coding", "code", "reasoning", "instruct", "completion"),
+    "vlm": ("vlm", "vision", "ocr", "image-to-text", "multimodal-chat", "visual"),
+    "decision": (
+        "decision",
+        "decisions",
+        "eval",
+        "evals",
+        "evaluation",
+        "judge",
+        "rubric",
+        "classify",
+        "classification",
+        "triage",
+        "routing",
+        "router",
+        "guardrail",
+        "nli",
+        "hallucination",
+        "luna",
+        "jev",
+        "calibrated",
+    ),
+    "embedding": ("embedding", "embeddings", "embed", "vector", "retrieval"),
+    "reranker": ("reranker", "rerank", "cross-encoder", "cross_encoder"),
+    "asr": ("asr", "stt", "transcribe", "transcription", "speech-to-text", "whisper", "parakeet", "nemo"),
+    "diarization": ("diarization", "diarize", "speaker-id", "sortformer"),
+    "tts": ("tts", "speech", "voice", "text-to-speech", "narration", "voice-clone", "kokoro", "qwen3-tts"),
+    "image": ("image", "image-gen", "image_generation", "txt2img", "img2img", "diffusion", "flux", "sdxl"),
+    "video": ("video", "video-gen", "video_generation", "txt2vid", "img2vid", "wan", "ltx", "hunyuan"),
+    "music": ("music", "music-gen", "music_generation", "song", "melody", "ace-step", "musicgen"),
+    "sound": ("sound", "sfx", "sound-effects", "audio-gen", "audio_generation", "foley", "stable-audio"),
+}
+
+
+def normalize_task(task: str) -> tuple[str, list[str]]:
+    """Map a free-text task query to a canonical modality plus search keywords."""
+    raw = (task or "").strip().lower().replace("_", "-")
+    if not raw:
+        return ("llm", ["llm"])
+
+    tokens = [t for t in raw.replace("/", " ").replace(",", " ").split() if t]
+    for modality, aliases in TASK_SYNONYMS.items():
+        if raw == modality or raw in aliases:
+            return (modality, list(dict.fromkeys([modality, raw, *tokens])))
+    for modality, aliases in TASK_SYNONYMS.items():
+        if any(tok in aliases or tok == modality for tok in tokens):
+            return (modality, list(dict.fromkeys([modality, *tokens])))
+    return (raw, tokens or [raw])
+
+
+@dataclass
+class ManagerConfig:
+    vault_dir: Path = field(default_factory=lambda: Path.home() / "RoshiModels")
+    state_dir: Path = field(default_factory=lambda: Path.home() / ".roshi-model-manager-mcp")
+    cache_dir: Path = field(default_factory=lambda: Path.home() / ".cache" / "roshi-model-manager-mcp")
+    daemon_host: str = DEFAULT_DAEMON_HOST
+    daemon_port: int = DEFAULT_DAEMON_PORT
+    daemon_token: str | None = None
+    extra_scan_dirs: list[str] = field(default_factory=list)
+    vram_headroom_mb: int = 768
+    default_idle_ttl_sec: int = 1800
+
+    @property
+    def db_path(self) -> Path:
+        return self.state_dir / "state.db"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.state_dir / "logs"
+
+    @property
+    def custom_runners_dir(self) -> Path:
+        return self.state_dir / "custom_runners"
+
+    @property
+    def settings_path(self) -> Path:
+        return self.state_dir / "settings.json"
+
+    @property
+    def daemon_pid_path(self) -> Path:
+        return self.state_dir / "daemon.pid"
+
+    @property
+    def runners_bin_dir(self) -> Path:
+        return self.cache_dir / "runners"
+
+    @property
+    def venvs_dir(self) -> Path:
+        return self.cache_dir / "venvs"
+
+    @property
+    def daemon_base_url(self) -> str:
+        host = "127.0.0.1" if self.daemon_host in ("0.0.0.0", "::", "") else self.daemon_host
+        return f"http://{host}:{self.daemon_port}"
+
+    def ensure_dirs(self) -> None:
+        for p in (
+            self.vault_dir,
+            self.state_dir,
+            self.logs_dir,
+            self.custom_runners_dir,
+            self.cache_dir,
+            self.runners_bin_dir,
+            self.venvs_dir,
+        ):
+            p.mkdir(parents=True, exist_ok=True)
+
+    def to_safe_dict(self) -> dict[str, Any]:
+        return {
+            "vault_dir": str(self.vault_dir),
+            "state_dir": str(self.state_dir),
+            "cache_dir": str(self.cache_dir),
+            "db_path": str(self.db_path),
+            "daemon_host": self.daemon_host,
+            "daemon_port": self.daemon_port,
+            "daemon_base_url": self.daemon_base_url,
+            "auth_enabled": bool(self.daemon_token),
+            "extra_scan_dirs": list(self.extra_scan_dirs),
+            "vram_headroom_mb": self.vram_headroom_mb,
+            "default_idle_ttl_sec": self.default_idle_ttl_sec,
+            "hf_token_configured": bool(get_hf_token()),
+            "civitai_token_configured": bool(get_civitai_token()),
+        }
+
+
+def load_config() -> ManagerConfig:
+    cfg = ManagerConfig()
+    if env_vault := os.environ.get("ROSHI_MODEL_VAULT"):
+        cfg.vault_dir = Path(env_vault).expanduser()
+    if env_state := os.environ.get("ROSHI_MODEL_STATE_DIR"):
+        cfg.state_dir = Path(env_state).expanduser()
+    if env_cache := os.environ.get("ROSHI_MODEL_CACHE_DIR"):
+        cfg.cache_dir = Path(env_cache).expanduser()
+
+    if cfg.settings_path.exists():
+        try:
+            raw = json.loads(cfg.settings_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                if raw.get("vault_dir") and not os.environ.get("ROSHI_MODEL_VAULT"):
+                    cfg.vault_dir = Path(raw["vault_dir"]).expanduser()
+                if raw.get("daemon_host"):
+                    cfg.daemon_host = str(raw["daemon_host"])
+                if raw.get("daemon_port"):
+                    cfg.daemon_port = int(raw["daemon_port"])
+                if isinstance(raw.get("extra_scan_dirs"), list):
+                    cfg.extra_scan_dirs = [str(x) for x in raw["extra_scan_dirs"]]
+                if raw.get("vram_headroom_mb") is not None:
+                    cfg.vram_headroom_mb = int(raw["vram_headroom_mb"])
+                if raw.get("default_idle_ttl_sec") is not None:
+                    cfg.default_idle_ttl_sec = int(raw["default_idle_ttl_sec"])
+        except Exception:
+            pass
+
+    if env_host := os.environ.get("ROSHI_MODEL_DAEMON_HOST"):
+        cfg.daemon_host = env_host
+    if env_port := os.environ.get("ROSHI_MODEL_DAEMON_PORT"):
+        try:
+            cfg.daemon_port = int(env_port)
+        except ValueError:
+            pass
+    if env_token := os.environ.get("ROSHI_MODEL_DAEMON_TOKEN"):
+        cfg.daemon_token = env_token
+
+    cfg.ensure_dirs()
+    return cfg
+
+
+def save_settings(cfg: ManagerConfig) -> None:
+    cfg.ensure_dirs()
+    data = {
+        "vault_dir": str(cfg.vault_dir),
+        "daemon_host": cfg.daemon_host,
+        "daemon_port": cfg.daemon_port,
+        "extra_scan_dirs": list(cfg.extra_scan_dirs),
+        "vram_headroom_mb": cfg.vram_headroom_mb,
+        "default_idle_ttl_sec": cfg.default_idle_ttl_sec,
+    }
+    cfg.settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def get_hf_token() -> str | None:
+    """Return Hugging Face token from environment without ever logging it."""
+    return (
+        os.environ.get("HF_TOKEN")
+        or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+        or os.environ.get("HUGGINGFACE_TOKEN")
+        or None
+    )
+
+
+def get_civitai_token() -> str | None:
+    """Return Civitai API key from environment without ever logging it."""
+    return os.environ.get("CIVITAI_API_KEY") or None

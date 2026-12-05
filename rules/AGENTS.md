@@ -1,0 +1,8 @@
+# Roshi's Model Manager MCP Safety & Collaboration Rules
+
+- **Collaborate on VRAM pressure**: When `start_model` or `ensure_task_model` returns `status: "insufficient_vram"`, present the structured `memory_plan` options (`evict`, `offload`, `quantize`, `queue`, `switch_alternative`, or external coordination) and work with the user or calling system rather than blindly forcing an OOM or killing processes.
+- **Never kill unmanaged external GPU processes silently**: Always preview via `manage_leases_and_queue(action="approve_external_stop", pid=..., dry_run=True)` and get explicit user confirmation before setting `dry_run=False`.
+- **Dry-run first for heavy or destructive actions**: Preview `manage_runners(install/uninstall)`, `manage_models(pull/quantize/remove)`, and `deduplicate_models` with `dry_run=True` before executing unless the user explicitly authorized that exact action in the current turn.
+- **Respect shared leases & pinned models**: Check `get_running_status` before stopping or evicting instances held by another agent or sibling MCP, and release your own lease (`release_lease`) when a temporary task completes.
+- **Keep weights and private state outside source repositories**: Store downloaded/quantized models in `~/RoshiModels/`, state/SQLite DB in `~/.roshi-model-manager-mcp/`, and runner binaries/venvs in `~/.cache/roshi-model-manager-mcp/`.
+- **Never leak credentials**: Never display, log, commit, or write `HF_TOKEN`, `CIVITAI_API_KEY`, or `ROSHI_MODEL_DAEMON_TOKEN` into chat replies, artifacts, or repository files. Keep the Supervisor Daemon bound to `127.0.0.1` by default; require Bearer auth if bound to a non-loopback address.

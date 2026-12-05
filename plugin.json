@@ -1,0 +1,18 @@
+{
+  "name": "roshi-model-manager-mcp",
+  "displayName": "Roshi's Model Manager MCP",
+  "version": "0.1.1",
+  "description": "100% local universal AI model manager and collaborative orchestrator across LLMs, decision/eval models, speech/ASR/TTS, image, video, music, and sound runners \u2014 with deduplicated discovery, task resolution, Smart VRAM governance, leases, queues, and a live localhost status dashboard.",
+  "author": {
+    "name": "RIAEvangelist (Roshi)",
+    "url": "https://github.com/RIAEvangelist"
+  },
+  "homepage": "https://riaevangelist.github.io/roshi-model-manager-mcp/",
+  "repository": "https://github.com/RIAEvangelist/roshi-model-manager-mcp",
+  "logo": "assets/logo.png",
+  "suggestedPrompts": [
+    "Run model manager doctor and scan my system for already installed models and running GPU processes",
+    "Check if we have a local decision model or fast LLM available for evals and propose a VRAM plan",
+    "Start the Model Manager supervisor daemon and give me the live status dashboard URL"
+  ]
+}

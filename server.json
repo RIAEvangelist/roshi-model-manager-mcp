@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.RIAEvangelist/roshi-model-manager-mcp",
+  "title": "Roshi's Model Manager MCP",
+  "description": "100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.",
+  "version": "0.1.1",
+  "websiteUrl": "https://riaevangelist.github.io/roshi-model-manager-mcp/",
+  "repository": {
+    "url": "https://github.com/RIAEvangelist/roshi-model-manager-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "roshi-model-manager-mcp",
+      "version": "0.1.1",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

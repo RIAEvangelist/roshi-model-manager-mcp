@@ -1,0 +1,38 @@
+{
+  "name": "roshi-model-manager-mcp",
+  "version": "0.1.1",
+  "description": "100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.",
+  "author": {
+    "name": "RIAEvangelist (Roshi)",
+    "url": "https://github.com/RIAEvangelist"
+  },
+  "homepage": "https://riaevangelist.github.io/roshi-model-manager-mcp/",
+  "repository": "https://github.com/RIAEvangelist/roshi-model-manager-mcp",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "local-first",
+    "roshi-mcp",
+    "twin",
+    "hermes",
+    "copilot"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Roshi's Model Manager MCP",
+    "shortDescription": "100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM gover",
+    "longDescription": "100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.",
+    "developerName": "RIAEvangelist (Roshi)",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://riaevangelist.github.io/roshi-model-manager-mcp/",
+    "brandColor": "#D4A853",
+    "logo": "./assets/logo.png",
+    "supportURL": "https://github.com/RIAEvangelist/roshi-model-manager-mcp/issues"
+  }
+}

@@ -1,0 +1,724 @@
+"""Always-on local Supervisor Daemon: Collaboration HTTP + SSE API, live dashboard, watchdog, and OS autostart."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import mimetypes
+import os
+import platform
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import httpx
+import psutil
+
+from .catalog import deduplicate_models, find_models_for_task, scan_system_models
+from .config import ManagerConfig, load_config
+from .dashboard import DASHBOARD_HTML
+from .db import ModelManagerDB
+from .discovery import search_compatible_models
+from .hardware import get_system_telemetry
+from .installer import install_runner, pull_model, quantize_local_model, uninstall_runner
+from .runners.registry import RunnerRegistry
+from .supervisor import ModelSupervisor
+
+
+class DaemonCore:
+    """Shared state and service methods exposed by the Supervisor Daemon."""
+
+    def __init__(self, cfg: ManagerConfig) -> None:
+        self.cfg = cfg
+        self.db = ModelManagerDB(cfg.db_path)
+        self.registry = RunnerRegistry(cfg, self.db)
+        self.supervisor = ModelSupervisor(cfg, self.db, self.registry)
+        self._stop_event = threading.Event()
+        self._watchdog_thread: threading.Thread | None = None
+
+    def start_watchdog(self, interval_sec: float = 5.0) -> None:
+        if self._watchdog_thread and self._watchdog_thread.is_alive():
+            return
+        try:
+            from .roshi_ecosystem import register_async
+
+            register_async(
+                server_id="roshi-model-manager-mcp",
+                name="Roshi's Model Manager MCP",
+                blurb="100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.",
+                local_hostname="roshi.models.local",
+                port=self.cfg.daemon_port,
+                bind_host=self.cfg.daemon_host,
+                category="ai",
+                avatar_preset="ai-shrine",
+                health_url=f"{self.cfg.daemon_base_url}/api/v1/health",
+            )
+        except Exception:
+            pass
+
+        def _loop() -> None:
+            while not self._stop_event.is_set():
+                try:
+                    self.supervisor.refresh_telemetry()
+                except Exception:
+                    pass
+                self._stop_event.wait(interval_sec)
+
+        self._watchdog_thread = threading.Thread(target=_loop, daemon=True, name="mm-watchdog")
+        self._watchdog_thread.start()
+
+    def stop_watchdog(self) -> None:
+        self._stop_event.set()
+
+    def doctor(self) -> dict[str, Any]:
+        telemetry = self.supervisor.refresh_telemetry()
+        runners = self.registry.detect_all(persist=True)
+        models = self.db.list_models(limit=1000)
+        installed_runners = [r["runner_id"] for r in runners if r["installed"]]
+        eco: dict[str, Any] = {}
+        try:
+            from .roshi_ecosystem import ecosystem_status
+
+            eco = ecosystem_status(
+                server_id="roshi-model-manager-mcp",
+                name="Roshi's Model Manager MCP",
+                blurb="100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.",
+                local_hostname="roshi.models.local",
+                port=self.cfg.daemon_port,
+                category="ai",
+                avatar_preset="ai-shrine",
+                health_url=f"{self.cfg.daemon_base_url}/api/v1/health",
+                uses_local_models=False,
+                preferred_siblings=("roshi-server-manager-mcp", "roshi-speech-mcp", "roshi-agent-board-mcp"),
+            )
+        except Exception:
+            pass
+        return {
+            "status": "ok",
+            "config": self.cfg.to_safe_dict(),
+            "ecosystem": eco,
+            "hardware": telemetry,
+            "runners_installed_count": len(installed_runners),
+            "runners_installed": installed_runners,
+            "runners": runners,
+            "indexed_models_count": len(models),
+            "active_managed_instances": len(self.db.list_instances(active_only=True)),
+            "active_leases": len(self.db.list_leases(purge_expired=True)),
+            "vram_queue_depth": len(self.db.list_queue(active_only=True)),
+        }
+
+
+def build_http_server(core: DaemonCore, host: str | None = None, port: int | None = None, require_auth: bool = False) -> ThreadingHTTPServer:
+    bind_host = host or core.cfg.daemon_host
+    bind_port = int(port or core.cfg.daemon_port)
+    token = core.cfg.daemon_token
+
+    if bind_host not in ("127.0.0.1", "localhost", "::1") and not (require_auth and token):
+        raise ValueError("Refusing to bind Supervisor Daemon to non-loopback address without --require-auth and ROSHI_MODEL_DAEMON_TOKEN.")
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _check_auth(self) -> bool:
+            if not (require_auth or token):
+                return True
+            if self.path == "/" or self.path == "/api/v1/health":
+                return True
+            auth = self.headers.get("Authorization", "")
+            if token and auth == f"Bearer {token}":
+                return True
+            self._send_json(401, {"status": "unauthorized", "error": "Missing or invalid Bearer token."})
+            return False
+
+        def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+            raw = json.dumps(payload, default=str).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length <= 0:
+                return {}
+            body = self.rfile.read(length)
+            try:
+                parsed = json.loads(body.decode("utf-8"))
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                return {}
+
+        def do_GET(self) -> None:
+            if not self._check_auth():
+                return
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            if path == "/":
+                html = DASHBOARD_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html)))
+                self.end_headers()
+                self.wfile.write(html)
+                return
+
+            if path.startswith("/assets/"):
+                assets_dir = (Path(__file__).resolve().parent.parent / "assets").resolve()
+                target = (assets_dir / path[len("/assets/") :].lstrip("/")).resolve()
+                if assets_dir in target.parents and target.exists() and target.is_file():
+                    raw = target.read_bytes()
+                    ctype, _ = mimetypes.guess_type(str(target))
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype or "application/octet-stream")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+
+            if path == "/api/v1/health":
+                self._send_json(200, {"status": "ok", "pid": os.getpid(), "dashboard_url": core.cfg.daemon_base_url})
+                return
+
+            if path == "/api/v1/events":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                try:
+                    for _ in range(360):  # up to ~30 min per SSE connection before clean reconnect
+                        snap = core.supervisor.get_running_status()
+                        msg = f"event: status\ndata: {json.dumps(snap, default=str)}\n\n".encode("utf-8")
+                        self.wfile.write(msg)
+                        self.wfile.flush()
+                        if core._stop_event.wait(5.0):
+                            break
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    pass
+                return
+
+            if path == "/api/v1/status":
+                self._send_json(200, core.supervisor.get_running_status())
+                return
+
+            if path == "/api/v1/doctor":
+                self._send_json(200, core.doctor())
+                return
+
+            if path == "/api/v1/runners":
+                self._send_json(200, {"status": "ok", "runners": core.registry.detect_all(persist=True)})
+                return
+
+            if path == "/api/v1/models":
+                models = core.db.list_models(
+                    modality=qs.get("modality", [None])[0],
+                    runner=qs.get("runner", [None])[0],
+                    source=qs.get("source", [None])[0],
+                    query=qs.get("query", [None])[0],
+                )
+                self._send_json(200, {"status": "ok", "count": len(models), "models": models})
+                return
+
+            if path == "/api/v1/profiles":
+                self._send_json(200, {"status": "ok", "profiles": core.db.list_profiles()})
+                return
+
+            if path == "/api/v1/leases":
+                self._send_json(200, {"status": "ok", "leases": core.db.list_leases(purge_expired=True)})
+                return
+
+            if path == "/api/v1/queue":
+                self._send_json(200, {"status": "ok", "queue": core.db.list_queue(active_only=True)})
+                return
+
+            if path == "/api/v1/tasks/resolve":
+                task = qs.get("task", ["llm"])[0]
+                runner = qs.get("runner", [None])[0]
+                max_vram = qs.get("max_vram_mb", [None])[0]
+                tel = core.supervisor.refresh_telemetry()
+                res = find_models_for_task(
+                    core.db,
+                    task=task,
+                    vram_total_mb=tel.get("vram_total_mb", 0),
+                    vram_free_mb=tel.get("vram_free_mb", 0),
+                    preferred_runner=runner,
+                    max_vram_mb=int(max_vram) if max_vram else None,
+                )
+                self._send_json(200, res)
+                return
+
+            if path == "/api/v1/models/search-compatible":
+                need = qs.get("need", [""])[0]
+                modality = qs.get("modality", [None])[0]
+                include_online = qs.get("include_online", ["true"])[0].lower() not in ("0", "false", "no")
+                only_compatible = qs.get("only_compatible", ["true"])[0].lower() not in ("0", "false", "no")
+                prefer_installed = qs.get("prefer_installed_runners", ["false"])[0].lower() in ("1", "true", "yes")
+                max_vram = qs.get("max_vram_mb", [None])[0]
+                limit = int(qs.get("limit", ["15"])[0])
+                tel = core.supervisor.refresh_telemetry()
+                res = search_compatible_models(
+                    core.cfg,
+                    core.db,
+                    core.registry,
+                    tel,
+                    need=need,
+                    modality=modality,
+                    include_online=include_online,
+                    only_compatible=only_compatible,
+                    prefer_installed_runners=prefer_installed,
+                    max_vram_mb=int(max_vram) if max_vram else None,
+                    limit=limit,
+                )
+                self._send_json(200, res)
+                return
+
+            if path == "/api/v1/models/logs":
+                iid = qs.get("instance_id", [""])[0]
+                lines = int(qs.get("lines", ["80"])[0])
+                self._send_json(200, core.supervisor.get_logs(iid, lines=lines))
+                return
+
+            self._send_json(404, {"status": "not_found", "path": path})
+
+        def do_POST(self) -> None:
+            if not self._check_auth():
+                return
+            path = urllib.parse.urlparse(self.path).path
+            body = self._read_json()
+
+            try:
+                if path == "/api/v1/scan":
+                    res = scan_system_models(
+                        core.cfg,
+                        core.db,
+                        extra_dirs=body.get("extra_dirs"),
+                        compute_full_sha256=bool(body.get("compute_full_sha256", False)),
+                        prune_missing=bool(body.get("prune_missing", True)),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/tasks/ensure":
+                    res = core.supervisor.ensure_task_model(**body)
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/models/start":
+                    res = core.supervisor.start_model(**body)
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/models/stop":
+                    res = core.supervisor.stop_model(
+                        instance_id=str(body.get("instance_id", "")),
+                        reason=str(body.get("reason", "api_requested")),
+                        force=bool(body.get("force", False)),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/models/restart":
+                    iid = str(body.get("instance_id", ""))
+                    inst = core.db.get_instance(iid)
+                    if not inst:
+                        self._send_json(404, {"status": "error", "error": f"Instance '{iid}' not found."})
+                        return
+                    core.supervisor.stop_model(iid, reason="restarting")
+                    res = core.supervisor.start_model(
+                        model_id_or_name=inst["model_id"],
+                        runner_id=inst["runner_id"],
+                        profile_name=inst.get("profile_name"),
+                        port=inst.get("port"),
+                        pinned=bool(inst.get("pinned")),
+                        idle_ttl_sec=inst.get("idle_ttl_sec"),
+                        strategy=str(body.get("strategy", "check")),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/models/pull":
+                    res = pull_model(
+                        core.cfg,
+                        core.db,
+                        source_uri=str(body.get("source_uri", "")),
+                        modality=body.get("modality"),
+                        filename=body.get("filename"),
+                        dry_run=bool(body.get("dry_run", True)),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/models/quantize":
+                    res = quantize_local_model(
+                        core.cfg,
+                        core.db,
+                        core.registry,
+                        model_id=str(body.get("model_id", "")),
+                        target_quant=str(body.get("target_quant", "Q4_K_M")),
+                        dry_run=bool(body.get("dry_run", True)),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/models/dedup":
+                    res = deduplicate_models(
+                        core.db,
+                        action=str(body.get("action", "hardlink")),
+                        dry_run=bool(body.get("dry_run", True)),
+                        target_sha256=body.get("target_sha256"),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/models/tag":
+                    updated = core.db.update_model_tags(
+                        model_id=str(body.get("model_id", "")),
+                        modality=body.get("modality"),
+                        add_tags=body.get("add_tags"),
+                        remove_tags=body.get("remove_tags"),
+                        quality_tier=body.get("quality_tier"),
+                        notes=body.get("notes"),
+                    )
+                    self._send_json(200, {"status": "ok" if updated else "not_found", "model": updated})
+                    return
+
+                if path == "/api/v1/models/remove":
+                    mid = str(body.get("model_id", ""))
+                    dry_run = bool(body.get("dry_run", True))
+                    delete_file = bool(body.get("delete_file", False))
+                    m = core.db.get_model(mid)
+                    if not m:
+                        self._send_json(404, {"status": "not_found", "model_id": mid})
+                        return
+                    if dry_run:
+                        self._send_json(
+                            200,
+                            {
+                                "status": "dry_run",
+                                "model": m,
+                                "delete_file": delete_file,
+                                "warning": "Set dry_run=False after confirmation to remove from catalog (and disk if delete_file=True).",
+                            },
+                        )
+                        return
+                    file_deleted = False
+                    if delete_file and Path(m["file_path"]).exists() and Path(m["file_path"]).is_file():
+                        Path(m["file_path"]).unlink()
+                        file_deleted = True
+                    core.db.delete_model(m["model_id"])
+                    core.db.add_event("model_removed", f"Removed {m['display_name']} (file_deleted={file_deleted}).", {"model_id": m["model_id"]})
+                    self._send_json(200, {"status": "removed", "model_id": m["model_id"], "file_deleted": file_deleted})
+                    return
+
+                if path == "/api/v1/runners/install":
+                    res = install_runner(
+                        core.cfg,
+                        core.db,
+                        core.registry,
+                        runner_id=str(body.get("runner_id", "")),
+                        dry_run=bool(body.get("dry_run", True)),
+                        build_from_source=bool(body.get("build_from_source", False)),
+                        cuda_arch=body.get("cuda_arch"),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/runners/uninstall":
+                    res = uninstall_runner(
+                        core.cfg,
+                        core.db,
+                        core.registry,
+                        runner_id=str(body.get("runner_id", "")),
+                        dry_run=bool(body.get("dry_run", True)),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/profiles":
+                    action = str(body.get("action", "save"))
+                    if action == "delete":
+                        ok = core.db.delete_profile(str(body.get("profile_name", "")))
+                        self._send_json(200, {"status": "deleted" if ok else "not_found"})
+                    else:
+                        prof = core.db.upsert_profile(body)
+                        self._send_json(200, {"status": "saved", "profile": prof})
+                    return
+
+                if path == "/api/v1/memory/plan":
+                    res = core.supervisor.propose_memory_plan(
+                        model_id_or_name=str(body.get("model_id", "")),
+                        requested_vram_mb=body.get("requested_vram_mb"),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/leases":
+                    action = str(body.get("action", "acquire"))
+                    if action == "renew":
+                        r = core.db.renew_lease(str(body.get("lease_id", "")), int(body.get("ttl_sec", 1800)))
+                        self._send_json(200, {"status": "ok" if r else "not_found", "lease": r})
+                    elif action == "release":
+                        ok = core.db.release_lease(str(body.get("lease_id", "")))
+                        self._send_json(200, {"status": "released" if ok else "not_found"})
+                    elif action in ("pin", "unpin"):
+                        ok = core.db.set_instance_pinned(str(body.get("instance_id", "")), action == "pin")
+                        self._send_json(200, {"status": "ok" if ok else "not_found"})
+                    else:
+                        lease = core.db.create_lease(
+                            owner=str(body.get("owner", "agent")),
+                            instance_id=body.get("instance_id"),
+                            model_id=body.get("model_id"),
+                            purpose=str(body.get("purpose", "")),
+                            priority=int(body.get("priority", 50)),
+                            pinned=bool(body.get("pinned", False)),
+                            ttl_sec=body.get("ttl_sec", core.cfg.default_idle_ttl_sec),
+                        )
+                        self._send_json(200, {"status": "acquired", "lease": lease})
+                    return
+
+                if path == "/api/v1/queue":
+                    action = str(body.get("action", "enqueue"))
+                    if action == "cancel":
+                        ok = core.db.update_queue_status(str(body.get("queue_id", "")), "cancelled")
+                        self._send_json(200, {"status": "cancelled" if ok else "not_found"})
+                    else:
+                        q = core.db.enqueue_vram_request(
+                            requester=str(body.get("requester", "agent")),
+                            required_vram_mb=int(body.get("required_vram_mb", 2048)),
+                            task=body.get("task"),
+                            model_id=body.get("model_id"),
+                            runner_id=body.get("runner_id"),
+                            priority=int(body.get("priority", 50)),
+                            strategy_prefs=body.get("strategy_prefs"),
+                            notes=str(body.get("notes", "")),
+                        )
+                        self._send_json(200, {"status": "queued", "queue_item": q})
+                    return
+
+                if path == "/api/v1/external/register":
+                    reg = core.supervisor.register_external_model(
+                        owner=str(body.get("owner", "sibling_mcp")),
+                        model_name=str(body.get("model_name", "unknown")),
+                        modality=str(body.get("modality", "llm")),
+                        pid=body.get("pid"),
+                        endpoint_url=body.get("endpoint_url"),
+                        vram_mb=int(body.get("vram_mb", 0)),
+                        ram_mb=int(body.get("ram_mb", 0)),
+                    )
+                    self._send_json(200, {"status": "registered", "registration": reg})
+                    return
+
+                if path == "/api/v1/external/stop":
+                    res = core.supervisor.approve_external_stop(
+                        pid=int(body.get("pid", 0)),
+                        dry_run=bool(body.get("dry_run", True)),
+                        actor=str(body.get("actor", "user")),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                self._send_json(404, {"status": "not_found", "path": path})
+            except Exception as exc:
+                self._send_json(500, {"status": "error", "error": str(exc)})
+
+    server = ThreadingHTTPServer((bind_host, bind_port), Handler)
+    server.daemon_threads = True
+    return server
+
+
+def is_daemon_running(cfg: ManagerConfig) -> tuple[bool, dict[str, Any]]:
+    try:
+        with httpx.Client(trust_env=False, timeout=1.0) as hc:
+            r = hc.get(f"{cfg.daemon_base_url}/api/v1/health")
+            if r.status_code == 200:
+                return (True, r.json())
+    except Exception:
+        pass
+    return (False, {})
+
+
+def start_daemon_background(cfg: ManagerConfig, wait_sec: float = 6.0) -> dict[str, Any]:
+    up, info = is_daemon_running(cfg)
+    if up:
+        return {"status": "already_running", "dashboard_url": cfg.daemon_base_url, **info}
+
+    cfg.ensure_dirs()
+    log_path = cfg.logs_dir / "daemon.log"
+    cmd = [
+        sys.executable,
+        "-m",
+        "model_manager_mcp.daemon",
+        "--host",
+        cfg.daemon_host,
+        "--port",
+        str(cfg.daemon_port),
+    ]
+    env = dict(os.environ)
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    existing_pp = env.get("PYTHONPATH", "")
+    if repo_root not in existing_pp:
+        env["PYTHONPATH"] = repo_root + (os.pathsep + existing_pp if existing_pp else "")
+
+    lf = log_path.open("ab")
+    creationflags = 0
+    if os.name == "nt":
+        creationflags = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    proc = subprocess.Popen(
+        cmd,
+        stdout=lf,
+        stderr=subprocess.STDOUT,
+        env=env,
+        creationflags=creationflags,
+        start_new_session=(os.name != "nt"),
+    )
+    lf.close()
+    cfg.daemon_pid_path.write_text(str(proc.pid), encoding="utf-8")
+
+    deadline = time.time() + wait_sec
+    while time.time() < deadline:
+        up, info = is_daemon_running(cfg)
+        if up:
+            return {"status": "started", "dashboard_url": cfg.daemon_base_url, **info}
+        time.sleep(0.25)
+
+    return {"status": "starting_or_failed", "pid": proc.pid, "log_path": str(log_path)}
+
+
+def stop_daemon_background(cfg: ManagerConfig) -> dict[str, Any]:
+    up, info = is_daemon_running(cfg)
+    pid = info.get("pid")
+    if not pid and cfg.daemon_pid_path.exists():
+        try:
+            pid = int(cfg.daemon_pid_path.read_text(encoding="utf-8").strip())
+        except Exception:
+            pid = None
+    if pid and psutil.pid_exists(int(pid)):
+        try:
+            p = psutil.Process(int(pid))
+            p.terminate()
+            p.wait(timeout=4.0)
+        except Exception:
+            pass
+    cfg.daemon_pid_path.unlink(missing_ok=True)
+    return {"status": "stopped", "pid": pid}
+
+
+def install_os_autostart(cfg: ManagerConfig, dry_run: bool = False) -> dict[str, Any]:
+    """Install optional OS login auto-start (Windows Scheduled Task / Linux systemd / macOS launchd)."""
+    repo_root = str(Path(__file__).resolve().parent.parent)
+    os_name = platform.system().lower()
+    if os_name == "windows":
+        task_name = "RoshiModelManagerDaemon"
+        tr = f'"{sys.executable}" -m model_manager_mcp.daemon --host {cfg.daemon_host} --port {cfg.daemon_port}'
+        cmd = ["schtasks", "/Create", "/TN", task_name, "/SC", "ONLOGON", "/TR", tr, "/F"]
+        if dry_run:
+            return {"status": "dry_run", "os": "windows", "command": cmd}
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        return {"status": "installed" if proc.returncode == 0 else "error", "task_name": task_name, "stdout": proc.stdout, "stderr": proc.stderr}
+    if os_name == "linux":
+        unit_dir = Path.home() / ".config" / "systemd" / "user"
+        unit_file = unit_dir / "roshi-model-manager.service"
+        unit = (
+            "[Unit]\nDescription=Roshi Model Manager Supervisor Daemon\nAfter=network.target\n\n"
+            "[Service]\n"
+            f"Environment=PYTHONPATH={repo_root}\n"
+            f"ExecStart={sys.executable} -m model_manager_mcp.daemon --host {cfg.daemon_host} --port {cfg.daemon_port}\n"
+            "Restart=on-failure\n\n[Install]\nWantedBy=default.target\n"
+        )
+        if dry_run:
+            return {"status": "dry_run", "os": "linux", "unit_file": str(unit_file), "content": unit}
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        unit_file.write_text(unit, encoding="utf-8")
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+        subprocess.run(["systemctl", "--user", "enable", "--now", "roshi-model-manager.service"], check=False)
+        return {"status": "installed", "unit_file": str(unit_file)}
+    if os_name == "darwin":
+        plist_path = Path.home() / "Library" / "LaunchAgents" / "com.roshi.model-manager.plist"
+        plist = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+            '<plist version="1.0"><dict>'
+            "<key>Label</key><string>com.roshi.model-manager</string>"
+            "<key>ProgramArguments</key><array>"
+            f"<string>{sys.executable}</string><string>-m</string><string>model_manager_mcp.daemon</string>"
+            f"<string>--host</string><string>{cfg.daemon_host}</string><string>--port</string><string>{cfg.daemon_port}</string>"
+            "</array>"
+            "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>"
+            "</dict></plist>\n"
+        )
+        if dry_run:
+            return {"status": "dry_run", "os": "darwin", "plist_path": str(plist_path)}
+        plist_path.parent.mkdir(parents=True, exist_ok=True)
+        plist_path.write_text(plist, encoding="utf-8")
+        subprocess.run(["launchctl", "load", "-w", str(plist_path)], check=False)
+        return {"status": "installed", "plist_path": str(plist_path)}
+    return {"status": "unsupported_os", "os": os_name}
+
+
+def remove_os_autostart() -> dict[str, Any]:
+    os_name = platform.system().lower()
+    if os_name == "windows":
+        proc = subprocess.run(["schtasks", "/Delete", "/TN", "RoshiModelManagerDaemon", "/F"], capture_output=True, text=True)
+        return {"status": "removed" if proc.returncode == 0 else "not_found", "stdout": proc.stdout, "stderr": proc.stderr}
+    if os_name == "linux":
+        subprocess.run(["systemctl", "--user", "disable", "--now", "roshi-model-manager.service"], check=False)
+        unit_file = Path.home() / ".config" / "systemd" / "user" / "roshi-model-manager.service"
+        unit_file.unlink(missing_ok=True)
+        return {"status": "removed"}
+    if os_name == "darwin":
+        plist_path = Path.home() / "Library" / "LaunchAgents" / "com.roshi.model-manager.plist"
+        subprocess.run(["launchctl", "unload", str(plist_path)], check=False)
+        plist_path.unlink(missing_ok=True)
+        return {"status": "removed"}
+    return {"status": "unsupported_os", "os": os_name}
+
+
+def run_daemon_foreground(host: str | None = None, port: int | None = None, require_auth: bool = False) -> int:
+    cfg = load_config()
+    if host:
+        cfg.daemon_host = host
+    if port:
+        cfg.daemon_port = port
+    core = DaemonCore(cfg)
+    core.start_watchdog(interval_sec=5.0)
+    srv = build_http_server(core, host=cfg.daemon_host, port=cfg.daemon_port, require_auth=require_auth)
+    cfg.daemon_pid_path.write_text(str(os.getpid()), encoding="utf-8")
+    core.db.add_event("daemon_started", f"Supervisor Daemon listening on {cfg.daemon_base_url}", {"pid": os.getpid()})
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        core.stop_watchdog()
+        srv.server_close()
+        cfg.daemon_pid_path.unlink(missing_ok=True)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Roshi's Model Manager Supervisor Daemon")
+    parser.add_argument("--host", default=None)
+    parser.add_argument("--port", type=int, default=None)
+    parser.add_argument("--require-auth", action="store_true")
+    args = parser.parse_args()
+    return run_daemon_foreground(host=args.host, port=args.port, require_auth=args.require_auth)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

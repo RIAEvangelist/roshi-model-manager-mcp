@@ -1,0 +1,69 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "roshi-model-manager-mcp"
+version = "0.1.1"
+description = "Roshi's Model Manager MCP — 100% local universal AI model manager, task-based capability resolver, deduplicated model catalog, collaborative VRAM governor, and always-on supervisor daemon across llama.cpp, Ollama, ONNX Runtime, Transformers, NeMo-Speech.cpp, Whisper.cpp, stable-diffusion.cpp, ComfyUI, Diffusers, vLLM, and more."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10,<3.14"
+authors = [
+    { name = "RIAEvangelist (Roshi)" },
+]
+keywords = [
+    "model-manager",
+    "local-ai",
+    "llama-cpp",
+    "ollama",
+    "onnxruntime",
+    "nemo-speech",
+    "whisper-cpp",
+    "stable-diffusion-cpp",
+    "comfyui",
+    "decision-models",
+    "vram",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "antigravity",
+    "claude",
+    "codex",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "mcp>=2.0.0",
+    "psutil>=5.9.0",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+roshi-model-manager-mcp = "model_manager_mcp.server:main"
+roshi-models = "model_manager_mcp.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["model_manager_mcp*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
