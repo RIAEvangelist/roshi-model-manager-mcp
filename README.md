@@ -8,16 +8,36 @@
 
 <p align="center">
   <strong>100% Local Universal AI Model Manager, Task Capability Resolver &amp; Collaborative Smart VRAM Orchestrator</strong><br>
-  Antigravity Plugin · Claude Code &amp; Codex Plugin · Open MCP 2.x Server · Standalone CLI · Always-On Supervisor Daemon
+  Hermes · Antigravity · Claude Code · OpenAI Codex · VS Code / Copilot · Open MCP 2.x Server · Standalone CLI · Always-On Supervisor Daemon
 </p>
 
 <p align="center">
-  <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/"><strong>Live Documentation Site</strong></a> ·
-  <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/runners.html"><strong>Runners &amp; Decision Models</strong></a> ·
-  <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/collaboration.html"><strong>Collaborative VRAM &amp; Dedup</strong></a> ·
-  <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/tools.html"><strong>17 MCP Tools &amp; Local API</strong></a> ·
-  <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/setup.html"><strong>Setup &amp; CLI</strong></a>
+  <a href="https://riaevangelist.github.io/roshi-model-manager-mcp/"><strong>Documentation Site</strong></a> ·
+  <a href="https://github.com/RIAEvangelist/roshi-model-manager-mcp"><strong>GitHub Repository</strong></a>
 </p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/version-0.2.0-d4a853?style=flat-square" alt="Version 0.2.0">
+  <img src="https://img.shields.io/badge/python-%3E%3D3.10-38bdf8?style=flat-square&logo=python&logoColor=white" alt="Python >=3.10">
+  <img src="https://img.shields.io/badge/MCP-2.x%20stdio%20%2B%20HTTP-0ea5e9?style=flat-square" alt="MCP 2.x stdio + HTTP">
+  <img src="https://img.shields.io/badge/hosts-Hermes%20%7C%20Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20VS%20Code-1e293b?style=flat-square" alt="Hermes | Antigravity | Claude | Codex | VS Code">
+  <img src="https://img.shields.io/badge/platforms-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square" alt="Windows | macOS | Linux">
+  <img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License">
+</p>
+
+<p align="center">
+  <strong>Directories &amp; Registries:</strong>
+  <a href="https://github.com/RIAEvangelist/roshi-model-manager-mcp/releases"><strong>GitHub Releases</strong></a> ·
+  <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-model-manager-mcp"><strong>Glama Directory</strong></a>
+</p>
+
+<p align="center">
+  <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-model-manager-mcp">
+    <img width="380" height="200" src="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-model-manager-mcp/badge" alt="Roshi's Model Manager MCP on Glama" />
+  </a>
+</p>
+
+> **100% Local-First Software:** Installed and run locally on **your own machine, device, or private server** — never a cloud SaaS. All data, vaults, and credentials remain on hardware you control (defaults to `local_only`; optional Bearer-authenticated Intranet/LAN hosting is opt-in).
 
 ---
 
@@ -93,6 +113,18 @@ Need gated weights (Llama, Gemma, Flux, Qwen) or higher Hub rate limits? Configu
   ```
 - **MCP Tools:** `list_accounts()` and `manage_accounts(action="list"|"add"|"set_default"|"add_label"|"remove_label"|"remove", ...)` — strictly secret-safe (only masked previews like `hf_...abcd` and `token_configured` flags are ever returned; prefer `token_env`, CLI `accounts add`, Antigravity's Accounts tab, or `~/.env` rather than pasting raw tokens into chat).
 - **Dashboard:** View live Hugging Face auth status and switch default accounts at `https://roshi.models.local/`.
+
+---
+
+## Local-Only &amp; Intranet (LAN) Hosting
+
+- **Local-Only by Default:** Binds strictly to loopback (`127.0.0.1`) and serves the live dashboard at `https://roshi.models.local/`.
+- **Opt-In Intranet (LAN) Access:** Switch to `intranet` mode to reach the dashboard and API from phones, tablets, or other machines on your private network with **mandatory Bearer authentication** (auto-generated `rsh_...` token saved atomically to `~/.roshi-model-manager-mcp/hosting.json` with `0600` on POSIX; raw tokens are never printed in routine status responses and can only be revealed from loopback).
+- **One-Click Controls &amp; Server Manager Sync:**
+  - **Dashboard:** Toggle `LOCAL ONLY` / `INTRANET (LAN)`, reveal/rotate the Bearer token locally, and copy LAN connect info at `https://roshi.models.local/`.
+  - **MCP Tool:** `manage_hosting(action="status"|"enable_intranet"|"disable_intranet"|"rotate_token")` (automatically restarts a running daemon and syncs exposure policy with `roshi-server-manager-mcp` at `https://roshi.servers.local/`).
+  - **CLI:** `roshi-models hosting status | enable-intranet | disable-intranet | rotate-token`
+  - **HTTP API:** `GET /api/v1/hosting` and `POST /api/v1/hosting`
 
 <!-- ROSHI-ECOSYSTEM-INTEGRATION -->
 <!-- ROSHI-AGENT-BOARD-HERMES-V2 -->

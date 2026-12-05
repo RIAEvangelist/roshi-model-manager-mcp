@@ -20,6 +20,7 @@ from .daemon import (
     start_daemon_background,
     stop_daemon_background,
 )
+from .hosting import get_hosting_info, load_hosting_config, set_hosting_mode
 
 mcp = MCPServer(
     "roshi-model-manager-mcp",
@@ -76,6 +77,64 @@ def manage_daemon(action: str = "status", dry_run: bool = False) -> str:
     if act == "snippets":
         return _fmt({"base_url": cfg.daemon_base_url, "snippets": integration_snippets(cfg.daemon_base_url)})
     return _fmt({"status": "error", "error": f"Unknown action '{action}'."})
+
+
+@mcp.tool()
+def manage_hosting(action: str = "status", require_auth: bool = True) -> str:
+    """Manage Local-Only vs Intranet (LAN) hosting for Roshi's Model Manager daemon.
+
+    Actions: status, enable_intranet, disable_intranet, rotate_token, start, stop.
+    Defaults strictly to `local_only` (127.0.0.1). Enabling `intranet` binds 0.0.0.0 with mandatory
+    Bearer authentication (auto-generating an `rsh_...` token if none exists), notifies
+    `roshi-server-manager-mcp` when running, and restarts the daemon cleanly if already running.
+    Never returns the raw Bearer token — only masked previews and `token_configured` flags.
+    """
+    cfg = load_config()
+    act = (action or "status").strip().lower().replace("-", "_")
+    if act == "status":
+        up, _ = is_daemon_running(cfg)
+        info = get_hosting_info(state_dir=cfg.state_dir, port=cfg.daemon_port)
+        info["daemon_running"] = up
+        return _fmt(info)
+    if act in ("enable_intranet", "disable_intranet"):
+        target_mode = "intranet" if act == "enable_intranet" else "local_only"
+        was_running, _ = is_daemon_running(cfg)
+        info = set_hosting_mode(
+            mode=target_mode,
+            require_auth=require_auth,
+            rotate_token=False,
+            state_dir=cfg.state_dir,
+            cfg=cfg,
+        )
+        restarted = False
+        if was_running:
+            stop_daemon_background(cfg)
+            start_daemon_background(load_config())
+            restarted = True
+        info["daemon_running"] = was_running
+        info["daemon_restarted"] = restarted
+        return _fmt(info)
+    if act == "rotate_token":
+        info = set_hosting_mode(
+            mode=None,
+            require_auth=require_auth,
+            rotate_token=True,
+            state_dir=cfg.state_dir,
+            cfg=cfg,
+        )
+        info["token_rotated"] = True
+        return _fmt(info)
+    if act == "start":
+        res = start_daemon_background(cfg)
+        info = get_hosting_info(state_dir=cfg.state_dir, port=cfg.daemon_port)
+        info["daemon"] = res
+        return _fmt(info)
+    if act == "stop":
+        res = stop_daemon_background(cfg)
+        info = get_hosting_info(state_dir=cfg.state_dir, port=cfg.daemon_port)
+        info["daemon"] = res
+        return _fmt(info)
+    return _fmt({"status": "error", "error": f"Unknown hosting action '{action}'."})
 
 
 @mcp.tool()
@@ -576,12 +635,16 @@ def manage_accounts(
 def _register_roshi_ecosystem() -> None:
     try:
         from .roshi_ecosystem import register_async
+        cfg = load_config()
+        hcfg = load_hosting_config(cfg.state_dir)
         register_async(
             server_id='roshi-model-manager-mcp',
             name="Roshi's Model Manager MCP",
             blurb='100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.',
             local_hostname='roshi.models.local',
-            port=8780,
+            port=cfg.daemon_port,
+            bind_host=cfg.daemon_host,
+            expected_exposure=hcfg['mode'],
             category='ai',
             avatar_preset='ai-shrine',
             health_url='https://roshi.models.local/api/v1/health',

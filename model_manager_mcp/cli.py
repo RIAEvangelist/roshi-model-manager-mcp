@@ -19,6 +19,7 @@ from .daemon import (
     start_daemon_background,
     stop_daemon_background,
 )
+from .hosting import get_hosting_info, set_hosting_mode
 
 
 def _out(data: Any) -> None:
@@ -111,6 +112,17 @@ def main(argv: list[str] | None = None) -> int:
     p_d.add_argument("--port", type=int, default=None)
     p_d.add_argument("--require-auth", action="store_true")
 
+    p_host = sub.add_parser("hosting", help="Manage Local-Only vs Intranet (LAN) hosting mode & Bearer auth")
+    host_sub = p_host.add_subparsers(dest="hosting_cmd", required=True)
+    host_sub.add_parser("status", help="Show current hosting mode, canonical URL, LAN URLs, and masked auth status")
+    p_h_en = host_sub.add_parser("enable-intranet", help="Enable Intranet (LAN) access with mandatory Bearer auth")
+    p_h_en.add_argument("--no-restart", action="store_true", help="Do not restart a running daemon automatically")
+    p_h_dis = host_sub.add_parser("disable-intranet", help="Switch back to strict Local-Only (127.0.0.1) hosting")
+    p_h_dis.add_argument("--no-restart", action="store_true", help="Do not restart a running daemon automatically")
+    host_sub.add_parser("rotate-token", help="Rotate the Intranet Bearer token cleanly (never prints raw token)")
+    host_sub.add_parser("start", help="Start the daemon under current hosting mode")
+    host_sub.add_parser("stop", help="Stop the running daemon")
+
     p_acc = sub.add_parser("accounts", help="Manage multi-account Hugging Face and custom endpoint credentials")
     acc_sub = p_acc.add_subparsers(dest="acc_cmd", required=True)
 
@@ -188,6 +200,55 @@ def main(argv: list[str] | None = None) -> int:
         except (KeyError, ValueError) as exc:
             _out({"status": "error", "error": str(exc)})
             return 1
+
+    if args.cmd == "hosting":
+        if args.hosting_cmd == "status":
+            up, _ = is_daemon_running(cfg)
+            info = get_hosting_info(state_dir=cfg.state_dir, port=cfg.daemon_port)
+            info["daemon_running"] = up
+            _out(info)
+            return 0
+        if args.hosting_cmd in ("enable-intranet", "disable-intranet"):
+            target_mode = "intranet" if args.hosting_cmd == "enable-intranet" else "local_only"
+            was_running = False if args.no_restart else is_daemon_running(cfg)[0]
+            info = set_hosting_mode(
+                mode=target_mode,
+                require_auth=True,
+                rotate_token=False,
+                state_dir=cfg.state_dir,
+                cfg=cfg,
+            )
+            restarted = False
+            if was_running:
+                stop_daemon_background(cfg)
+                start_daemon_background(load_config())
+                restarted = True
+            info["daemon_restarted"] = restarted
+            _out(info)
+            return 0
+        if args.hosting_cmd == "rotate-token":
+            info = set_hosting_mode(
+                mode=None,
+                require_auth=True,
+                rotate_token=True,
+                state_dir=cfg.state_dir,
+                cfg=cfg,
+            )
+            info["token_rotated"] = True
+            _out(info)
+            return 0
+        if args.hosting_cmd == "start":
+            res = start_daemon_background(cfg)
+            info = get_hosting_info(state_dir=cfg.state_dir, port=cfg.daemon_port)
+            info["daemon"] = res
+            _out(info)
+            return 0
+        if args.hosting_cmd == "stop":
+            res = stop_daemon_background(cfg)
+            info = get_hosting_info(state_dir=cfg.state_dir, port=cfg.daemon_port)
+            info["daemon"] = res
+            _out(info)
+            return 0
 
     if args.cmd == "daemon":
         if args.action == "foreground":

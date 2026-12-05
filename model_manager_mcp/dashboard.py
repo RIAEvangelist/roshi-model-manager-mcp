@@ -47,7 +47,26 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       border-radius: 8px; padding: 6px 12px; cursor: pointer; font-size: 13px;
     }
     button:hover { border-color: var(--accent); }
+    button.primary {
+      background: linear-gradient(90deg, var(--accent), var(--gold));
+      color: #08101c; border: none; font-weight: 700;
+    }
+    button.primary:hover { filter: brightness(1.06); }
     button.danger { border-color: rgba(248,113,113,0.4); color: var(--danger); }
+    .hosting-grid { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+    .hosting-urls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .hosting-url-chip {
+      display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+      border-radius: 8px; background: #0b1322; border: 1px solid var(--border);
+      font-family: var(--mono); font-size: 12px; color: var(--accent); text-decoration: none;
+    }
+    .hosting-url-chip:hover { border-color: var(--gold); color: var(--gold); }
+    .hosting-token-bar {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      margin-top: 12px; padding: 10px 12px; border-radius: 10px;
+      background: #0b1322; border: 1px solid rgba(212,168,83,0.28);
+    }
+    .pill.gold { color: var(--gold); border-color: var(--gold-soft); background: rgba(212,168,83,0.12); }
     main { max-width: 1360px; margin: 0 auto; padding: 20px 24px 48px; display: grid; gap: 18px; }
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
     .card {
@@ -92,6 +111,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       <span id="liveDot" class="dot"></span>
       <span>Roshi's Model Manager</span>
       <span class="pill" style="color:var(--gold);border-color:var(--gold-soft);">100% Local Supervisor</span>
+      <span id="headerHostingPill" class="pill ok">LOCAL ONLY</span>
     </div>
     <div class="controls">
       <span id="lastUpdate" class="mono muted">Connecting...</span>
@@ -105,6 +125,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     <!-- 1. System Status -->
     <div class="grid-2" id="hardwareCards"></div>
+
+    <!-- 1b. Hosting & Intranet (LAN) Access -->
+    <div class="card" id="hostingCard">
+      <h2>
+        <span>Hosting &amp; Intranet (LAN) Access</span>
+        <span id="hostingStatusPill" class="pill ok">LOCAL ONLY</span>
+      </h2>
+      <div id="hostingBox" class="empty">Loading hosting mode...</div>
+    </div>
 
     <!-- 2. Running Stuff (Managed Models, External GPU Processes & VRAM Queue) -->
     <div class="card">
@@ -161,6 +190,33 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
   <script>
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    let lastHostingInfo = null;
+    let revealedBearerToken = null;
+
+    function getStoredToken() {
+      try { return sessionStorage.getItem('roshi_models_bearer_token') || ''; } catch (_) { return ''; }
+    }
+    function setStoredToken(tok) {
+      try {
+        if (tok) sessionStorage.setItem('roshi_models_bearer_token', tok);
+        else sessionStorage.removeItem('roshi_models_bearer_token');
+      } catch (_) {}
+    }
+    async function apiFetch(url, opts = {}) {
+      const headers = Object.assign({}, opts.headers || {});
+      const tok = getStoredToken();
+      if (tok && !headers['Authorization']) headers['Authorization'] = 'Bearer ' + tok;
+      let resp = await fetch(url, Object.assign({}, opts, { headers }));
+      if (resp.status === 401) {
+        const entered = window.prompt('This Roshi Model Manager instance requires a Bearer token for LAN access. Paste your rsh_... token:');
+        if (entered && entered.trim()) {
+          setStoredToken(entered.trim());
+          headers['Authorization'] = 'Bearer ' + entered.trim();
+          resp = await fetch(url, Object.assign({}, opts, { headers }));
+        }
+      }
+      return resp;
+    }
 
     function renderStatus(data) {
       const hw = data.hardware || {};
@@ -230,13 +286,15 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
     async function refreshAll() {
       try {
-        const [st, rn, ac] = await Promise.all([
-          fetch('/api/v1/status').then(r => r.json()),
-          fetch('/api/v1/runners').then(r => r.json()),
-          fetch('/api/v1/accounts').then(r => r.json()).catch(() => null),
+        const [st, rn, ac, ho] = await Promise.all([
+          apiFetch('/api/v1/status').then(r => r.json()),
+          apiFetch('/api/v1/runners').then(r => r.json()),
+          apiFetch('/api/v1/accounts').then(r => r.json()).catch(() => null),
+          apiFetch('/api/v1/hosting').then(r => r.json()).catch(() => null),
         ]);
         renderStatus(st);
         if (ac) renderAccounts(ac);
+        if (ho && ho.mode) renderHosting(ho);
         const runners = rn.runners || [];
         document.getElementById('runnerCount').textContent = runners.filter(r => r.installed).length + '/' + runners.length + ' installed';
         document.getElementById('runnersTable').innerHTML = `<table><thead><tr><th>Runner</th><th>Status</th><th>Modalities</th></tr></thead><tbody>` +
@@ -244,6 +302,126 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         document.getElementById('liveDot').classList.remove('offline');
       } catch (e) {
         document.getElementById('liveDot').classList.add('offline');
+      }
+    }
+
+    function renderHosting(h) {
+      lastHostingInfo = h;
+      const isLan = !!h.intranet_enabled;
+      const pillText = isLan ? 'INTRANET (LAN)' : 'LOCAL ONLY';
+      const pillCls = isLan ? 'pill warn' : 'pill ok';
+      const hdrPill = document.getElementById('headerHostingPill');
+      const cardPill = document.getElementById('hostingStatusPill');
+      if (hdrPill) { hdrPill.textContent = pillText; hdrPill.className = pillCls; }
+      if (cardPill) { cardPill.textContent = pillText; cardPill.className = pillCls; }
+
+      const toggleBtn = isLan
+        ? `<button class="danger" onclick="toggleHostingMode('local_only')">Switch to Local Only</button>`
+        : `<button class="primary" onclick="toggleHostingMode('intranet')">Enable Intranet Access</button>`;
+
+      const syncBadge = h.server_manager_synced
+        ? `<span class="pill accent">Server Manager Synced</span>`
+        : `<span class="pill">Standalone Hosting</span>`;
+
+      const restartNote = h.restart_required
+        ? `<div class="muted" style="font-size:12px;margin-top:8px;color:var(--warn);">Socket bind updated to <code>${esc(h.bind_host)}</code>. Restart daemon (<code>roshi-models daemon restart</code> or via Server Manager) if direct LAN IP access is needed immediately.</div>`
+        : '';
+
+      if (!isLan) {
+        revealedBearerToken = null;
+        document.getElementById('hostingBox').innerHTML = `
+          <div class="hosting-grid">
+            <div>
+              <div style="font-size:13px;">Bound strictly to loopback (<code>127.0.0.1</code>). Canonical URL: <a href="${esc(h.canonical_url)}" class="hosting-url-chip" style="padding:2px 8px;">${esc(h.canonical_url)}</a> ${syncBadge}</div>
+              <div class="muted" style="font-size:12px;margin-top:6px;">Enable Intranet (LAN) access to connect from phones, tablets, or other machines on your private network with mandatory Bearer authentication.</div>
+            </div>
+            <div>${toggleBtn}</div>
+          </div>${restartNote}`;
+        return;
+      }
+
+      const urls = h.intranet_urls || [h.canonical_url];
+      const urlChips = urls.map(u => `<a class="hosting-url-chip" href="${esc(u)}" target="_blank" rel="noopener">${esc(u)}</a>`).join('');
+      const tokenDisplay = revealedBearerToken
+        ? `<code style="color:var(--gold);user-select:all;">${esc(revealedBearerToken)}</code> <button onclick="hideHostingToken()">Hide</button>`
+        : `<code class="muted">${esc(h.token_preview || 'rsh_...')}</code> <button onclick="revealHostingToken()">Reveal Token</button>`;
+
+      document.getElementById('hostingBox').innerHTML = `
+        <div class="hosting-grid">
+          <div>
+            <span class="pill gold">Bearer Auth Required</span>
+            ${syncBadge}
+            <span class="muted" style="font-size:12px;margin-left:6px;">Reachable on your private LAN</span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button onclick="copyConnectInfo()">Copy Connect Info</button>
+            ${toggleBtn}
+          </div>
+        </div>
+        <div class="hosting-urls">${urlChips}</div>
+        <div class="hosting-token-bar">
+          <span class="muted" style="font-size:12px;">LAN Bearer Token (local reveal only):</span>
+          ${tokenDisplay}
+          <button onclick="rotateHostingToken()">Rotate Token</button>
+          <span id="hostingFeedback" class="muted" style="font-size:12px;margin-left:auto;"></span>
+        </div>${restartNote}`;
+    }
+
+    async function toggleHostingMode(mode) {
+      revealedBearerToken = null;
+      const res = await apiFetch('/api/v1/hosting', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({mode, require_auth: true, rotate_token: false}),
+      }).then(r => r.json());
+      if (res && res.mode) renderHosting(res);
+    }
+
+    async function revealHostingToken() {
+      const res = await apiFetch('/api/v1/hosting?reveal_token=1').then(r => r.json());
+      if (res && res.bearer_token) {
+        revealedBearerToken = res.bearer_token;
+        renderHosting(res);
+      } else {
+        const fb = document.getElementById('hostingFeedback');
+        if (fb) fb.textContent = 'Token reveal is only allowed from this host machine (loopback).';
+      }
+    }
+
+    function hideHostingToken() {
+      revealedBearerToken = null;
+      if (lastHostingInfo) renderHosting(lastHostingInfo);
+    }
+
+    async function rotateHostingToken() {
+      revealedBearerToken = null;
+      const res = await apiFetch('/api/v1/hosting', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({mode: lastHostingInfo ? lastHostingInfo.mode : 'intranet', require_auth: true, rotate_token: true}),
+      }).then(r => r.json());
+      if (res && res.mode) {
+        renderHosting(res);
+        const fb = document.getElementById('hostingFeedback');
+        if (fb) fb.textContent = 'Bearer token rotated.';
+      }
+    }
+
+    async function copyConnectInfo() {
+      const h = lastHostingInfo;
+      if (!h) return;
+      const lines = [
+        "Roshi's Model Manager — Intranet (LAN) Access",
+        'URLs: ' + (h.intranet_urls || [h.canonical_url]).join(' , '),
+        'Auth: Authorization: Bearer ' + (revealedBearerToken || (h.token_preview || '<REVEAL_ON_HOST>')),
+        (h.connect_instructions && h.connect_instructions.curl_example) ? ('Example: ' + h.connect_instructions.curl_example) : '',
+      ].filter(Boolean).join('\\n');
+      try {
+        await navigator.clipboard.writeText(lines);
+        const fb = document.getElementById('hostingFeedback');
+        if (fb) fb.textContent = 'Connect info copied!';
+      } catch (_) {
+        window.prompt('Copy LAN connect info:', lines);
       }
     }
 
@@ -278,18 +456,18 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     }
 
     async function setDefaultAccount(alias, provider) {
-      await fetch('/api/v1/accounts', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: 'set_default', alias, provider})});
+      await apiFetch('/api/v1/accounts', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: 'set_default', alias, provider})});
       refreshAll();
     }
 
     async function stopInstance(id) {
-      await fetch('/api/v1/models/stop', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({instance_id: id})});
+      await apiFetch('/api/v1/models/stop', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({instance_id: id})});
       refreshAll();
     }
 
     async function triggerScan() {
       document.getElementById('lastUpdate').textContent = 'Scanning caches...';
-      await fetch('/api/v1/scan', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({})});
+      await apiFetch('/api/v1/scan', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({})});
       refreshAll();
     }
 
@@ -298,7 +476,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       if (!q) return;
       document.getElementById('taskResult').innerHTML = '<div class="empty">Searching local catalog' + (includeOnline ? ' + Hugging Face Hub' : '') + ' and checking hardware fit...</div>';
       const url = '/api/v1/models/search-compatible?need=' + encodeURIComponent(q) + '&include_online=' + (includeOnline ? 'true' : 'false') + '&limit=12';
-      const res = await fetch(url).then(r => r.json());
+      const res = await apiFetch(url).then(r => r.json());
       const items = res.results || [];
       const badgeCls = v => v === 'fits_gpu_now' ? 'ok' : (v === 'fits_secondary_gpu' ? 'accent' : 'warn');
       document.getElementById('taskResult').innerHTML =

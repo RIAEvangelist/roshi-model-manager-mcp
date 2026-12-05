@@ -113,6 +113,10 @@ class ManagerConfig:
         return self.state_dir / "accounts.json"
 
     @property
+    def hosting_path(self) -> Path:
+        return self.state_dir / "hosting.json"
+
+    @property
     def daemon_pid_path(self) -> Path:
         return self.state_dir / "daemon.pid"
 
@@ -212,6 +216,21 @@ def load_config() -> ManagerConfig:
                     cfg.vram_headroom_mb = int(raw["vram_headroom_mb"])
                 if raw.get("default_idle_ttl_sec") is not None:
                     cfg.default_idle_ttl_sec = int(raw["default_idle_ttl_sec"])
+        except Exception:
+            pass
+
+    if cfg.hosting_path.exists():
+        try:
+            hraw = json.loads(cfg.hosting_path.read_text(encoding="utf-8"))
+            if isinstance(hraw, dict):
+                hmode = str(hraw.get("mode") or "local_only").strip().lower()
+                if hmode == "intranet":
+                    cfg.daemon_host = "0.0.0.0"
+                    htok = str(hraw.get("bearer_token") or "").strip()
+                    if htok:
+                        cfg.daemon_token = htok
+                elif hmode == "local_only":
+                    cfg.daemon_host = DEFAULT_DAEMON_HOST
         except Exception:
             pass
 

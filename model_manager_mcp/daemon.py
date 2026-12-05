@@ -26,6 +26,13 @@ from .dashboard import DASHBOARD_HTML
 from .db import ModelManagerDB
 from .discovery import search_compatible_models
 from .hardware import get_system_telemetry
+from .hosting import (
+    get_hosting_info,
+    is_request_loopback,
+    load_hosting_config,
+    set_hosting_mode,
+    verify_bearer_header,
+)
 from .installer import install_runner, pull_model, quantize_local_model, uninstall_runner
 from .roshi_ecosystem import build_local_ssl_context
 from .runners.registry import RunnerRegistry
@@ -49,6 +56,7 @@ class DaemonCore:
         try:
             from .roshi_ecosystem import register_async
 
+            hcfg = load_hosting_config(self.cfg.state_dir)
             register_async(
                 server_id="roshi-model-manager-mcp",
                 name="Roshi's Model Manager MCP",
@@ -56,6 +64,7 @@ class DaemonCore:
                 local_hostname="roshi.models.local",
                 port=self.cfg.daemon_port,
                 bind_host=self.cfg.daemon_host,
+                expected_exposure=hcfg["mode"],
                 category="ai",
                 avatar_preset="ai-shrine",
                 health_url=f"{self.cfg.daemon_base_url}/api/v1/health",
@@ -103,6 +112,7 @@ class DaemonCore:
         return {
             "status": "ok",
             "config": self.cfg.to_safe_dict(),
+            "hosting": get_hosting_info(state_dir=self.cfg.state_dir, port=self.cfg.daemon_port),
             "accounts": AccountStore(state_dir=self.cfg.state_dir).accounts_summary(),
             "ecosystem": eco,
             "hardware": telemetry,
@@ -117,11 +127,18 @@ class DaemonCore:
 
 
 def build_http_server(core: DaemonCore, host: str | None = None, port: int | None = None, require_auth: bool = False) -> ThreadingHTTPServer:
-    bind_host = host or core.cfg.daemon_host
-    bind_port = int(port or core.cfg.daemon_port)
-    token = core.cfg.daemon_token
+    initial_hosting = load_hosting_config(core.cfg.state_dir)
+    if host is not None:
+        bind_host = host
+    elif initial_hosting["mode"] == "intranet":
+        bind_host = "0.0.0.0"
+    else:
+        bind_host = core.cfg.daemon_host
+    bind_port = int(core.cfg.daemon_port if port is None else port)
+    initial_token = core.cfg.daemon_token or initial_hosting.get("bearer_token") or ""
+    effective_require_auth = bool(require_auth or initial_hosting["mode"] == "intranet")
 
-    if bind_host not in ("127.0.0.1", "localhost", "::1") and not (require_auth and token):
+    if bind_host not in ("127.0.0.1", "localhost", "::1") and not (effective_require_auth and initial_token):
         raise ValueError("Refusing to bind Supervisor Daemon to non-loopback address without --require-auth and ROSHI_MODEL_DAEMON_TOKEN.")
 
     class Handler(BaseHTTPRequestHandler):
@@ -130,23 +147,55 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
         def log_message(self, format: str, *args: Any) -> None:
             return
 
-        def _check_auth(self) -> bool:
-            if not (require_auth or token):
-                return True
-            if self.path == "/" or self.path == "/api/v1/health":
-                return True
-            auth = self.headers.get("Authorization", "")
-            if token and auth == f"Bearer {token}":
-                return True
-            self._send_json(401, {"status": "unauthorized", "error": "Missing or invalid Bearer token."})
-            return False
+        def _is_local_client(self) -> bool:
+            peer_ip = self.client_address[0] if self.client_address else ""
+            return is_request_loopback(peer_ip, self.headers)
 
-        def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+        def _live_auth_state(self) -> tuple[bool, str, bool]:
+            hcfg = load_hosting_config(core.cfg.state_dir)
+            env_token = os.environ.get("ROSHI_MODEL_DAEMON_TOKEN", "").strip()
+            live_token = env_token or str(hcfg.get("bearer_token") or "").strip() or str(core.cfg.daemon_token or "").strip()
+            live_intranet = hcfg.get("mode") == "intranet"
+            return (live_intranet, live_token, bool(env_token))
+
+        def _check_auth(self, path: str = "") -> bool:
+            clean_path = path or urllib.parse.urlparse(self.path).path
+            if clean_path == "/" or clean_path == "/api/v1/health" or clean_path.startswith("/assets/"):
+                return True
+            is_local = self._is_local_client()
+            live_intranet, live_token, has_env_token = self._live_auth_state()
+            auth = self.headers.get("Authorization", "")
+
+            if not is_local:
+                if verify_bearer_header(auth, live_token):
+                    return True
+                self._send_json(401, {"status": "unauthorized", "error": "Missing or invalid Bearer token."})
+                return False
+
+            # Loopback client: allow local hosting control plane without token.
+            if clean_path == "/api/v1/hosting":
+                return True
+
+            if has_env_token or (require_auth and not live_intranet):
+                if verify_bearer_header(auth, live_token):
+                    return True
+                self._send_json(401, {"status": "unauthorized", "error": "Missing or invalid Bearer token."})
+                return False
+
+            if auth and live_token and not verify_bearer_header(auth, live_token):
+                self._send_json(401, {"status": "unauthorized", "error": "Invalid Bearer token."})
+                return False
+            return True
+
+        def _send_json(self, code: int, payload: dict[str, Any], *, close: bool = False) -> None:
             raw = json.dumps(payload, default=str).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            if close or code in (401, 403):
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
             self.wfile.write(raw)
 
@@ -162,11 +211,11 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                 return {}
 
         def do_GET(self) -> None:
-            if not self._check_auth():
-                return
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             qs = urllib.parse.parse_qs(parsed.query)
+            if not self._check_auth(path):
+                return
 
             if path == "/":
                 html = DASHBOARD_HTML.encode("utf-8")
@@ -192,6 +241,21 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
 
             if path == "/api/v1/health":
                 self._send_json(200, {"status": "ok", "pid": os.getpid(), "dashboard_url": core.cfg.daemon_base_url})
+                return
+
+            if path == "/api/v1/hosting":
+                want_reveal = qs.get("reveal_token", ["0"])[0].lower() in ("1", "true", "yes")
+                include_token = bool(want_reveal and self._is_local_client())
+                actual_port = self.server.server_address[1] if hasattr(self.server, "server_address") else bind_port
+                self._send_json(
+                    200,
+                    get_hosting_info(
+                        state_dir=core.cfg.state_dir,
+                        port=int(actual_port or core.cfg.daemon_port),
+                        include_token=include_token,
+                        active_bind_host=bind_host,
+                    ),
+                )
                 return
 
             if path == "/api/v1/events":
@@ -304,12 +368,29 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
             self._send_json(404, {"status": "not_found", "path": path})
 
         def do_POST(self) -> None:
-            if not self._check_auth():
-                return
             path = urllib.parse.urlparse(self.path).path
+            if not self._check_auth(path):
+                return
             body = self._read_json()
 
             try:
+                if path == "/api/v1/hosting":
+                    try:
+                        info = set_hosting_mode(
+                            mode=body.get("mode"),
+                            require_auth=bool(body.get("require_auth", True)),
+                            rotate_token=bool(body.get("rotate_token", False)),
+                            state_dir=core.cfg.state_dir,
+                            cfg=core.cfg,
+                        )
+                    except ValueError as exc:
+                        self._send_json(400, {"status": "error", "error": str(exc)})
+                        return
+                    info["active_bind_host"] = bind_host
+                    info["restart_required"] = bind_host != info["bind_host"]
+                    self._send_json(200, info)
+                    return
+
                 if path == "/api/v1/scan":
                     res = scan_system_models(
                         core.cfg,
@@ -616,16 +697,20 @@ def start_daemon_background(cfg: ManagerConfig, wait_sec: float = 6.0) -> dict[s
         return {**info, "status": "already_running", "dashboard_url": cfg.daemon_base_url}
 
     cfg.ensure_dirs()
+    hcfg = load_hosting_config(cfg.state_dir)
+    effective_host = "0.0.0.0" if hcfg["mode"] == "intranet" else cfg.daemon_host
     log_path = cfg.logs_dir / "daemon.log"
     cmd = [
         sys.executable,
         "-m",
         "model_manager_mcp.daemon",
         "--host",
-        cfg.daemon_host,
+        effective_host,
         "--port",
         str(cfg.daemon_port),
     ]
+    if effective_host not in ("127.0.0.1", "localhost", "::1") or hcfg["mode"] == "intranet":
+        cmd.append("--require-auth")
     env = dict(os.environ)
     repo_root = str(Path(__file__).resolve().parent.parent)
     existing_pp = env.get("PYTHONPATH", "")
@@ -752,13 +837,17 @@ def remove_os_autostart() -> dict[str, Any]:
 
 def run_daemon_foreground(host: str | None = None, port: int | None = None, require_auth: bool = False) -> int:
     cfg = load_config()
+    hcfg = load_hosting_config(cfg.state_dir)
     if host:
         cfg.daemon_host = host
+    elif hcfg["mode"] == "intranet":
+        cfg.daemon_host = "0.0.0.0"
     if port:
         cfg.daemon_port = port
+    effective_require_auth = bool(require_auth or hcfg["mode"] == "intranet")
     core = DaemonCore(cfg)
     core.start_watchdog(interval_sec=5.0)
-    srv = build_http_server(core, host=cfg.daemon_host, port=cfg.daemon_port, require_auth=require_auth)
+    srv = build_http_server(core, host=cfg.daemon_host, port=cfg.daemon_port, require_auth=effective_require_auth)
     cfg.daemon_pid_path.write_text(str(os.getpid()), encoding="utf-8")
     core.db.add_event("daemon_started", f"Supervisor Daemon listening on {cfg.daemon_base_url}", {"pid": os.getpid()})
     try:

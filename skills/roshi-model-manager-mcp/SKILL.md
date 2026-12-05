@@ -44,6 +44,12 @@ Centralized 100% local control plane for every local AI model and runner on your
 - Token resolution order: explicit `account` / `ROSHI_ACCOUNT` / `AGY_ACCOUNT` (matches alias, username, or label) -> active `HF_TOKEN` / `HUGGING_FACE_HUB_TOKEN` / `HUGGINGFACE_TOKEN` env (including Antigravity's **Accounts** tab via `auth.json`) -> default stored account -> `~/.env` fallback.
 - For adding tokens safely without pasting secrets into chat, prefer Antigravity's **Accounts** tab (`auth.json`), `token_env` references, `~/.env`, or the CLI hidden prompt: `roshi-models accounts add <alias> [--label ...] [--default]`.
 
+## 6. Local-Only & Intranet (LAN) Hosting
+
+- Defaults strictly to `local_only` (`127.0.0.1`) at `https://roshi.models.local/`.
+- Use `manage_hosting(action="status"|"enable_intranet"|"disable_intranet"|"rotate_token")` or CLI `roshi-models hosting status | enable-intranet | disable-intranet | rotate-token` (or the **Hosting & Intranet (LAN) Access** card at `https://roshi.models.local/`) to opt into private LAN access.
+- Enabling `intranet` mode enforces mandatory Bearer auth (auto-generated `rsh_...` token in `~/.roshi-model-manager-mcp/hosting.json`, `0600` on POSIX), syncs exposure policy with `roshi-server-manager-mcp` (`https://roshi.servers.local/`) when running, and restarts the daemon cleanly if already running. Never expose raw tokens outside loopback reveal (`GET /api/v1/hosting?reveal_token=1`).
+
 <!-- ROSHI-ECOSYSTEM-INTEGRATION -->
 <!-- ROSHI-AGENT-BOARD-HERMES-V2 -->
 ## Roshi / TWiN Ecosystem & Hostname (`roshi.models.local`)
