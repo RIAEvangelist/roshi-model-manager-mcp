@@ -204,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.action == "status":
             up, info = is_daemon_running(cfg)
-            _out({"running": up, "dashboard_url": cfg.daemon_base_url, **info})
+            _out({**info, "running": up, "dashboard_url": cfg.daemon_base_url})
             return 0
         if args.action == "install-autostart":
             _out(install_os_autostart(cfg))

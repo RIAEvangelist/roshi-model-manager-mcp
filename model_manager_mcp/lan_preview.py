@@ -1,6 +1,6 @@
 """Strictly read-only, sanitized LAN preview server for viewing Model Manager status & docs on mobile devices.
 
-Keeps the authoritative Supervisor Daemon strictly bound to 127.0.0.1:8780 with full control isolation.
+Keeps the authoritative Supervisor Daemon strictly bound to loopback (served at https://roshi.models.local) with full control isolation.
 Only accepts GET requests, strips local file paths and process command lines, and exposes zero mutation endpoints.
 """
 
@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 
 from .config import load_config
+from .roshi_ecosystem import build_local_ssl_context
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SITE_DIR = REPO_ROOT / "site"
@@ -297,7 +298,7 @@ def main() -> int:
     args = parser.parse_args()
 
     cfg = load_config()
-    daemon_base = cfg.daemon_base_url
+    ssl_ctx = build_local_ssl_context()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *a: Any) -> None:
@@ -315,9 +316,18 @@ def main() -> int:
             self._send_bytes(code, json.dumps(payload, default=str).encode("utf-8"), "application/json; charset=utf-8")
 
         def _daemon_get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-            with httpx.Client(trust_env=False, timeout=10.0) as hc:
-                r = hc.get(f"{daemon_base}{path}", params=params)
-                return r.json()
+            last_exc: Exception | None = None
+            for base in cfg.candidate_daemon_urls():
+                try:
+                    verify = ssl_ctx if base.startswith("https://") else True
+                    with httpx.Client(trust_env=False, verify=verify, timeout=10.0) as hc:
+                        r = hc.get(f"{base}{path}", params=params)
+                        return r.json()
+                except (httpx.HTTPError, OSError) as exc:
+                    last_exc = exc
+            if last_exc:
+                raise last_exc
+            return {}
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)

@@ -10,6 +10,8 @@ from typing import Any
 
 DEFAULT_DAEMON_HOST = "127.0.0.1"
 DEFAULT_DAEMON_PORT = 8780
+CANONICAL_DAEMON_HOSTNAME = "roshi.models.local"
+CANONICAL_DAEMON_URL = f"https://{CANONICAL_DAEMON_HOSTNAME}"
 
 CANONICAL_MODALITIES: tuple[str, ...] = (
     "llm",
@@ -124,8 +126,28 @@ class ManagerConfig:
 
     @property
     def daemon_base_url(self) -> str:
+        env_url = os.environ.get("ROSHI_MODEL_MANAGER_URL", "").strip().rstrip("/")
+        if env_url:
+            return env_url
+        if self.daemon_host in ("127.0.0.1", "localhost", "::1", "0.0.0.0", "::", ""):
+            return CANONICAL_DAEMON_URL
+        return f"http://{self.daemon_host}:{self.daemon_port}"
+
+    @property
+    def daemon_internal_url(self) -> str:
+        """Internal loopback bind URL used only as a silent fallback if canonical HTTPS cannot connect."""
         host = "127.0.0.1" if self.daemon_host in ("0.0.0.0", "::", "") else self.daemon_host
         return f"http://{host}:{self.daemon_port}"
+
+    def candidate_daemon_urls(self) -> list[str]:
+        """Return ordered daemon URLs: canonical HTTPS first (default port), then silent internal fallback."""
+        urls: list[str] = []
+        if self.daemon_port in (DEFAULT_DAEMON_PORT, 0):
+            urls.append(self.daemon_base_url)
+        internal = self.daemon_internal_url
+        if self.daemon_port > 0 and internal not in urls:
+            urls.append(internal)
+        return urls
 
     def ensure_dirs(self) -> None:
         for p in (

@@ -56,7 +56,7 @@ def manage_daemon(action: str = "status", dry_run: bool = False) -> str:
     act = (action or "status").strip().lower()
     if act == "status":
         up, info = is_daemon_running(cfg)
-        return _fmt({"running": up, "dashboard_url": cfg.daemon_base_url, **info})
+        return _fmt({**info, "running": up, "dashboard_url": cfg.daemon_base_url})
     if act == "start":
         return _fmt(start_daemon_background(cfg))
     if act == "stop":
@@ -584,7 +584,7 @@ def _register_roshi_ecosystem() -> None:
             port=8780,
             category='ai',
             avatar_preset='ai-shrine',
-            health_url='http://127.0.0.1:8780/api/v1/health',
+            health_url='https://roshi.models.local/api/v1/health',
         )
     except Exception:
         pass

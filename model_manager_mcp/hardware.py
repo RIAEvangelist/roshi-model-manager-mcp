@@ -355,7 +355,7 @@ def _classify_process(name: str, cmdline: str) -> tuple[str, str | None, str | N
     if "nemo-speech" in combined or "diarization_mcp" in combined:
         return ("nemo-speech.cpp", None, "roshi-transcription-mcp")
     if "speech_mcp" in combined or "roshi-speech-mcp" in combined or "qwen3-tts" in combined:
-        return ("roshi-speech-mcp", "http://127.0.0.1:8765", "roshi-speech-mcp")
+        return ("roshi-speech-mcp", "https://roshi.speech.local", "roshi-speech-mcp")
     if "whisper-server" in combined or "whisper-cli" in combined or "whisper.cpp" in combined:
         return ("whisper.cpp", _extract_port_url(cmdline, 8081), "whisper.cpp")
     if "comfyui" in combined or "main.py" in cl and "comfy" in cl:

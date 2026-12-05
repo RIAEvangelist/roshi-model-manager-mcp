@@ -381,6 +381,10 @@ def test_daemon_accounts_api_and_dashboard_awareness(tmp_path: Path) -> None:
             assert body["hf_token_preview"] == "hf_...8899"
             assert body["count"] == 1
 
+            r_health = hc.get(f"{base}/api/v1/health")
+            assert r_health.status_code == 200
+            assert r_health.json()["dashboard_url"] == "https://roshi.models.local"
+
             r_html = hc.get(f"{base}/")
             assert r_html.status_code == 200
             assert "/api/v1/accounts" in r_html.text
@@ -389,3 +393,34 @@ def test_daemon_accounts_api_and_dashboard_awareness(tmp_path: Path) -> None:
         srv.shutdown()
         srv.server_close()
         t.join(timeout=2.0)
+
+
+def test_canonical_https_urls_and_local_ca_helpers() -> None:
+    from model_manager_mcp.client import integration_snippets
+    from model_manager_mcp.roshi_ecosystem import (
+        AGENT_BOARD_URL,
+        ENVIRONMENT_MANAGER_URL,
+        MODEL_MANAGER_URL,
+        ONE_LEGAL_URL,
+        SERVER_MANAGER_URL,
+        SPEECH_DAEMON_URL,
+        build_local_ssl_context,
+        internal_fallback_url,
+    )
+
+    cfg = ManagerConfig()
+    assert cfg.daemon_base_url == "https://roshi.models.local"
+    assert cfg.candidate_daemon_urls()[0] == "https://roshi.models.local"
+    assert SERVER_MANAGER_URL == "https://roshi.servers.local"
+    assert MODEL_MANAGER_URL == "https://roshi.models.local"
+    assert AGENT_BOARD_URL == "https://roshi.board.local"
+    assert SPEECH_DAEMON_URL == "https://roshi.speech.local"
+    assert ENVIRONMENT_MANAGER_URL == "https://roshi.env.local"
+    assert ONE_LEGAL_URL == "https://roshi.onelegal.local"
+    snippets = integration_snippets()
+    assert "https://roshi.models.local" in snippets["register_sibling_model_python"]
+    assert "https://roshi.speech.local" in snippets["register_sibling_model_python"]
+    assert "127.0.0.1" not in snippets["register_sibling_model_python"]
+    fb = internal_fallback_url("https://roshi.models.local/api/v1/health")
+    assert fb is not None and fb.endswith(":8780/api/v1/health")
+    assert build_local_ssl_context() is not None

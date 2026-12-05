@@ -36,7 +36,7 @@ Centralized 100% local control plane for every local AI model and runner on your
 
 - `get_running_status()` shows live GPU VRAM/RAM, managed running instances, unmanaged external GPU processes, active leases (`owner`, `purpose`, `priority`, `pinned`), and the VRAM wait queue.
 - `manage_leases_and_queue(action="acquire_lease"|"release_lease"|"pin"|"unpin"|"enqueue"|"propose_memory_plan"|"approve_external_stop", ...)` coordinates multi-agent & multi-MCP GPU sharing.
-- `manage_daemon(action="dashboard_url"|"install_autostart"|"snippets")` opens the live zero-Node localhost dashboard (`http://127.0.0.1:8780/`), configures optional OS login auto-start, or prints drop-in HTTP snippets for sibling Roshi MCPs.
+- `manage_daemon(action="dashboard_url"|"install_autostart"|"snippets")` opens the live zero-Node dashboard (`https://roshi.models.local/`), configures optional OS login auto-start, or prints drop-in HTTP snippets for sibling Roshi MCPs.
 
 ## 5. Multi-Account Hugging Face Credentials (`auth.json`, CLI & `~/.env`)
 
@@ -48,8 +48,8 @@ Centralized 100% local control plane for every local AI model and runner on your
 <!-- ROSHI-AGENT-BOARD-HERMES-V2 -->
 ## Roshi / TWiN Ecosystem & Hostname (`roshi.models.local`)
 
-- Canonical local hostname: `roshi.models.local` (prefers `roshi-server-manager-mcp` when installed; degrades cleanly standalone if declined).
-- Inter-agent / inter-project / cross-machine communication: prefers `roshi-agent-board-mcp` (`http://127.0.0.1:8785` / `roshi.board.local`, plus Git-backed sync boards).
-- **Local AI Models (`roshi-model-manager-mcp`):** Prefers `roshi.models.local` (`http://127.0.0.1:8780`) for shared GPU VRAM leases and local model reuse when installed; runs standalone if declined.
+- Canonical local hostname: `https://roshi.models.local` (prefers `roshi-server-manager-mcp` at `https://roshi.servers.local` when installed; degrades cleanly standalone if declined).
+- Inter-agent / inter-project / cross-machine communication: prefers `roshi-agent-board-mcp` (`https://roshi.board.local`, plus Git-backed sync boards).
+- **Local AI Models (`roshi-model-manager-mcp`):** Prefers `https://roshi.models.local` for shared GPU VRAM leases and local model reuse when installed; runs standalone if declined.
 - First-class support across **Hermes**, **OpenClaw**, **goose**, **Cline**, **Continue**, **VS Code / GitHub Copilot**, **Antigravity**, **Codex**, and **Claude Code**.
 - Preferred sibling Roshi MCPs: `roshi-server-manager-mcp`, `roshi-speech-mcp`, `roshi-agent-board-mcp`.

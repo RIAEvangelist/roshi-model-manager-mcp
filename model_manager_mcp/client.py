@@ -6,8 +6,9 @@ from typing import Any
 
 import httpx
 
-from .config import ManagerConfig, load_config
+from .config import CANONICAL_DAEMON_URL, ManagerConfig, load_config
 from .daemon import is_daemon_running, start_daemon_background
+from .roshi_ecosystem import SPEECH_DAEMON_URL, build_local_ssl_context
 
 
 class ModelManagerClient:
@@ -32,26 +33,46 @@ class ModelManagerClient:
     def get(self, path: str, params: dict[str, Any] | None = None, timeout: float = 30.0) -> dict[str, Any]:
         self.ensure_daemon()
         clean_params = {k: v for k, v in (params or {}).items() if v is not None}
-        with httpx.Client(trust_env=False, timeout=timeout) as hc:
-            r = hc.get(
-                f"{self.cfg.daemon_base_url}{path}",
-                params=clean_params,
-                headers=self._headers(),
-            )
-            return r.json()
+        ssl_ctx = build_local_ssl_context()
+        last_exc: Exception | None = None
+        for base in self.cfg.candidate_daemon_urls():
+            try:
+                verify = ssl_ctx if base.startswith("https://") else True
+                with httpx.Client(trust_env=False, verify=verify, timeout=timeout) as hc:
+                    r = hc.get(
+                        f"{base}{path}",
+                        params=clean_params,
+                        headers=self._headers(),
+                    )
+                    return r.json()
+            except (httpx.HTTPError, OSError) as exc:
+                last_exc = exc
+        if last_exc:
+            raise last_exc
+        return {}
 
     def post(self, path: str, payload: dict[str, Any] | None = None, timeout: float = 120.0) -> dict[str, Any]:
         self.ensure_daemon()
-        with httpx.Client(trust_env=False, timeout=timeout) as hc:
-            r = hc.post(
-                f"{self.cfg.daemon_base_url}{path}",
-                json=payload or {},
-                headers=self._headers(),
-            )
-            return r.json()
+        ssl_ctx = build_local_ssl_context()
+        last_exc: Exception | None = None
+        for base in self.cfg.candidate_daemon_urls():
+            try:
+                verify = ssl_ctx if base.startswith("https://") else True
+                with httpx.Client(trust_env=False, verify=verify, timeout=timeout) as hc:
+                    r = hc.post(
+                        f"{base}{path}",
+                        json=payload or {},
+                        headers=self._headers(),
+                    )
+                    return r.json()
+            except (httpx.HTTPError, OSError) as exc:
+                last_exc = exc
+        if last_exc:
+            raise last_exc
+        return {}
 
 
-def integration_snippets(base_url: str = "http://127.0.0.1:8780") -> dict[str, str]:
+def integration_snippets(base_url: str = CANONICAL_DAEMON_URL) -> dict[str, str]:
     """Drop-in collaboration snippets for sibling Roshi MCPs and local scripts."""
     return {
         "register_sibling_model_python": (
@@ -61,7 +82,7 @@ def integration_snippets(base_url: str = "http://127.0.0.1:8780") -> dict[str, s
             "    'model_name': 'Qwen3-TTS-1.7B',\n"
             "    'modality': 'tts',\n"
             "    'pid': os.getpid(),\n"
-            "    'endpoint_url': 'http://127.0.0.1:8765',\n"
+            f"    'endpoint_url': '{SPEECH_DAEMON_URL}',\n"
             "    'vram_mb': 5200,\n"
             "}, timeout=1.5)\n"
         ),

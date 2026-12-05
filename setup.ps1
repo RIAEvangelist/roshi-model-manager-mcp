@@ -4,7 +4,7 @@
 .PARAMETER InstallPlugin
   Copy this plugin into ~/.gemini/config/plugins/roshi-model-manager-mcp for Antigravity auto-discovery.
 .PARAMETER StartDaemon
-  Start the always-on local Supervisor Daemon (http://127.0.0.1:8780) after setup.
+  Start the always-on local Supervisor Daemon (https://roshi.models.local) after setup.
 .PARAMETER InstallAutostart
   Register a per-user Windows Scheduled Task so the Supervisor Daemon starts automatically at login.
 .PARAMETER ScanSystem
@@ -76,7 +76,7 @@ if ($ScanSystem) {
 }
 
 if ($StartDaemon) {
-    Write-Host "==> Starting Model Manager Supervisor Daemon (http://127.0.0.1:8780)..." -ForegroundColor Cyan
+    Write-Host "==> Starting Model Manager Supervisor Daemon (https://roshi.models.local)..." -ForegroundColor Cyan
     & $VenvPy -m model_manager_mcp.cli daemon start
 }
 

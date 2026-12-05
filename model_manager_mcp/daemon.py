@@ -27,6 +27,7 @@ from .db import ModelManagerDB
 from .discovery import search_compatible_models
 from .hardware import get_system_telemetry
 from .installer import install_runner, pull_model, quantize_local_model, uninstall_runner
+from .roshi_ecosystem import build_local_ssl_context
 from .runners.registry import RunnerRegistry
 from .supervisor import ModelSupervisor
 
@@ -593,20 +594,26 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
 
 
 def is_daemon_running(cfg: ManagerConfig) -> tuple[bool, dict[str, Any]]:
-    try:
-        with httpx.Client(trust_env=False, timeout=1.0) as hc:
-            r = hc.get(f"{cfg.daemon_base_url}/api/v1/health")
-            if r.status_code == 200:
-                return (True, r.json())
-    except Exception:
-        pass
+    ssl_ctx = build_local_ssl_context()
+    for base in cfg.candidate_daemon_urls():
+        try:
+            verify = ssl_ctx if base.startswith("https://") else True
+            with httpx.Client(trust_env=False, verify=verify, timeout=1.0) as hc:
+                r = hc.get(f"{base}/api/v1/health")
+                if r.status_code == 200:
+                    data = r.json()
+                    if isinstance(data, dict):
+                        data["dashboard_url"] = cfg.daemon_base_url
+                    return (True, data)
+        except Exception:
+            continue
     return (False, {})
 
 
 def start_daemon_background(cfg: ManagerConfig, wait_sec: float = 6.0) -> dict[str, Any]:
     up, info = is_daemon_running(cfg)
     if up:
-        return {"status": "already_running", "dashboard_url": cfg.daemon_base_url, **info}
+        return {**info, "status": "already_running", "dashboard_url": cfg.daemon_base_url}
 
     cfg.ensure_dirs()
     log_path = cfg.logs_dir / "daemon.log"
@@ -648,7 +655,7 @@ def start_daemon_background(cfg: ManagerConfig, wait_sec: float = 6.0) -> dict[s
     while time.time() < deadline:
         up, info = is_daemon_running(cfg)
         if up:
-            return {"status": "started", "dashboard_url": cfg.daemon_base_url, **info}
+            return {**info, "status": "started", "dashboard_url": cfg.daemon_base_url}
         time.sleep(0.25)
 
     return {"status": "starting_or_failed", "pid": proc.pid, "log_path": str(log_path)}
