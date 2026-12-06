@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -432,6 +433,22 @@ class AccountStore:
             tok = _extract_record_token(default_rec, env_file=self.env_file)
             if tok:
                 return (tok, f"default_account:{default_rec['alias']}")
+
+        # 3b. Shared Roshi Environment PKCE OAuth vault (~/.roshi-environment-mcp/hf_auth.json)
+        if norm_prov == "huggingface":
+            env_hf_path = Path.home() / ".roshi-environment-mcp" / "hf_auth.json"
+            if env_hf_path.exists():
+                try:
+                    rec = json.loads(env_hf_path.read_text(encoding="utf-8"))
+                    if isinstance(rec, dict):
+                        exp = rec.get("expires_at")
+                        expired = bool(exp and time.time() >= float(exp))
+                        tok = str(rec.get("access_token") or "").strip()
+                        if tok and not expired:
+                            uname = (rec.get("user") or {}).get("preferred_username") or "oauth"
+                            return (tok, f"roshi_env_oauth:{uname}")
+                except Exception:
+                    pass
 
         # 4. Safe key-value fallback from ~/.env
         if env_names:

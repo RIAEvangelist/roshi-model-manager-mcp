@@ -316,7 +316,7 @@ def test_auth_json_valid_and_huggingface_only() -> None:
         "cdn-lfs.huggingface.co",
         "cdn-lfs-us-1.huggingface.co",
     ]
-    assert hf["setupUrl"] == "https://huggingface.co/settings/tokens"
+    assert hf["setupUrl"] == "https://roshi.env.local/setup/hf"
     assert isinstance(hf.get("setupInstructions"), str) and hf["setupInstructions"].strip()
 
 
