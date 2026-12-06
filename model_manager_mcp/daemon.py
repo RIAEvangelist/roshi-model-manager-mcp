@@ -61,24 +61,7 @@ class DaemonCore:
     def start_watchdog(self, interval_sec: float = 5.0) -> None:
         if self._watchdog_thread and self._watchdog_thread.is_alive():
             return
-        try:
-            from .roshi_ecosystem import register_async
-
-            hcfg = load_hosting_config(self.cfg.state_dir)
-            register_async(
-                server_id="roshi-model-manager-mcp",
-                name="Roshi's Model Manager MCP",
-                blurb="100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.",
-                local_hostname="roshi.models.local",
-                port=self.cfg.daemon_port,
-                bind_host=self.cfg.daemon_host,
-                expected_exposure=hcfg["mode"],
-                category="ai",
-                avatar_preset="ai-shrine",
-                health_url=f"{self.cfg.daemon_base_url}/api/v1/health",
-            )
-        except Exception:
-            pass
+        _register_model_manager_autostart(self.cfg)
 
         def _loop() -> None:
             while not self._stop_event.is_set():
@@ -785,17 +768,79 @@ def is_daemon_running(cfg: ManagerConfig) -> tuple[bool, dict[str, Any]]:
     return (False, {})
 
 
+def _branded_daemon_launch() -> tuple[Path, dict[str, str], dict[str, str]]:
+    from .process_identity import compact_launcher_env, ensure_branded_launcher
+
+    repo_root = Path(__file__).resolve().parent.parent
+    venv_dir = Path(sys.executable).resolve().parent.parent
+    if not (venv_dir / "pyvenv.cfg").exists():
+        cand = Path.home() / ".cache" / "roshi-model-manager-mcp" / "venv"
+        if (cand / "pyvenv.cfg").exists():
+            venv_dir = cand
+    logo_png = repo_root / "assets" / "logo.png"
+    exe, extra_env = ensure_branded_launcher(
+        plugin_id="roshi-model-manager-mcp",
+        display_name="Roshi's Model Manager MCP",
+        venv_dir=venv_dir,
+        logo_png_path=logo_png if logo_png.exists() else None,
+    )
+    sm_env = compact_launcher_env(repo_root, venv_dir)
+    return (exe, extra_env, sm_env)
+
+
+def _register_model_manager_autostart(cfg: ManagerConfig) -> None:
+    try:
+        from .roshi_ecosystem import register_async
+
+        hcfg = load_hosting_config(cfg.state_dir)
+        effective_host = "0.0.0.0" if hcfg["mode"] == "intranet" else cfg.daemon_host
+        repo_root = Path(__file__).resolve().parent.parent
+        exe, _extra_env, sm_env = _branded_daemon_launch()
+        register_async(
+            server_id="roshi-model-manager-mcp",
+            name="Roshi's Model Manager MCP",
+            blurb="100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.",
+            local_hostname="roshi.models.local",
+            port=cfg.daemon_port,
+            bind_host=effective_host,
+            expected_exposure=hcfg["mode"],
+            category="ai",
+            avatar_preset="ai-shrine",
+            health_url=f"{cfg.daemon_base_url}/api/v1/health",
+            tags=["roshi-mcp", "twin", "core-boot"],
+            managed=True,
+            auto_start=True,
+            auto_restart=True,
+            command=str(exe),
+            args=["-m", "model_manager_mcp.daemon", "--host", effective_host, "--port", str(cfg.daemon_port)],
+            cwd=str(repo_root),
+            env=sm_env,
+        )
+    except Exception:
+        pass
+
+
 def start_daemon_background(cfg: ManagerConfig, wait_sec: float = 6.0) -> dict[str, Any]:
     up, info = is_daemon_running(cfg)
     if up:
+        _register_model_manager_autostart(cfg)
         return {**info, "status": "already_running", "dashboard_url": cfg.daemon_base_url}
 
     cfg.ensure_dirs()
     hcfg = load_hosting_config(cfg.state_dir)
     effective_host = "0.0.0.0" if hcfg["mode"] == "intranet" else cfg.daemon_host
     log_path = cfg.logs_dir / "daemon.log"
+    launch_py = Path(sys.executable)
+    env = dict(os.environ)
+    try:
+        branded_exe, extra_env, _sm_env = _branded_daemon_launch()
+        if branded_exe.exists():
+            launch_py = branded_exe
+            env.update(extra_env)
+    except Exception:
+        pass
     cmd = [
-        sys.executable,
+        str(launch_py),
         "-m",
         "model_manager_mcp.daemon",
         "--host",
@@ -805,7 +850,6 @@ def start_daemon_background(cfg: ManagerConfig, wait_sec: float = 6.0) -> dict[s
     ]
     if effective_host not in ("127.0.0.1", "localhost", "::1") or hcfg["mode"] == "intranet":
         cmd.append("--require-auth")
-    env = dict(os.environ)
     repo_root = str(Path(__file__).resolve().parent.parent)
     existing_pp = env.get("PYTHONPATH", "")
     if repo_root not in existing_pp:
@@ -930,6 +974,12 @@ def remove_os_autostart() -> dict[str, Any]:
 
 
 def run_daemon_foreground(host: str | None = None, port: int | None = None, require_auth: bool = False) -> int:
+    try:
+        from .process_identity import apply_current_process_identity
+
+        apply_current_process_identity("roshi-model-manager-mcp", "Roshi's Model Manager MCP")
+    except Exception:
+        pass
     cfg = load_config()
     hcfg = load_hosting_config(cfg.state_dir)
     if host:

@@ -654,28 +654,22 @@ def manage_accounts(
 
 
 
-# Roshi / TWiN ecosystem auto-registration (non-blocking; no-op if roshi-server-manager-mcp not installed)
+# Roshi / TWiN ecosystem auto-registration (non-blocking; Core Boot Quartet self-healing check)
 def _register_roshi_ecosystem() -> None:
     try:
-        from .roshi_ecosystem import register_async
-        cfg = load_config()
-        hcfg = load_hosting_config(cfg.state_dir)
-        register_async(
-            server_id='roshi-model-manager-mcp',
-            name="Roshi's Model Manager MCP",
-            blurb='100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.',
-            local_hostname='roshi.models.local',
-            port=cfg.daemon_port,
-            bind_host=cfg.daemon_host,
-            expected_exposure=hcfg['mode'],
-            category='ai',
-            avatar_preset='ai-shrine',
-            health_url='https://roshi.models.local/api/v1/health',
-        )
+        from .daemon import _register_model_manager_autostart
+
+        _register_model_manager_autostart(load_config())
     except Exception:
         pass
 
 def main() -> None:
+    try:
+        from .process_identity import apply_current_process_identity
+
+        apply_current_process_identity("roshi-model-manager-mcp", "Roshi's Model Manager MCP")
+    except Exception:
+        pass
     _register_roshi_ecosystem()
     mcp.run()
 
