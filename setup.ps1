@@ -9,12 +9,15 @@
   Register a per-user Windows Scheduled Task so the Supervisor Daemon starts automatically at login.
 .PARAMETER ScanSystem
   Run an initial system scan to index already installed Ollama, HuggingFace, ComfyUI, LM Studio, and Roshi models.
+.PARAMETER SkipDefaultRunners
+  Skip automatic provisioning of core local runners (llama.cpp and onnxruntime).
 #>
 param(
     [switch]$InstallPlugin,
     [switch]$StartDaemon,
     [switch]$InstallAutostart,
-    [switch]$ScanSystem
+    [switch]$ScanSystem,
+    [switch]$SkipDefaultRunners
 )
 
 $ErrorActionPreference = "Stop"
@@ -69,6 +72,11 @@ $VenvPy = Join-Path $VenvDir "Scripts\python.exe"
 Write-Host "    Core Python environment ready at $VenvDir" -ForegroundColor Green
 
 $env:PYTHONPATH = $RepoRoot
+
+if (-not $SkipDefaultRunners) {
+    Write-Host "==> Ensuring core local runners (llama.cpp + onnxruntime) are installed..." -ForegroundColor Cyan
+    & $VenvPy -m model_manager_mcp.cli install-default-runners --execute
+}
 
 if ($ScanSystem) {
     Write-Host "==> Scanning system for existing models & runners..." -ForegroundColor Cyan

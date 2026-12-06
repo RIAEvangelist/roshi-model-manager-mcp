@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>Overview — Roshi's Model Manager MCP</title>
+  <link rel="icon" type="image/png" href="assets/logo.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="nav.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-logo" href="index.html">
+        <img src="assets/logo.png" alt="" width="32" height="32" />
+        <span>Roshi's Model Manager MCP</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect y="2" width="16" height="2" rx="1"/><rect y="7" width="16" height="2" rx="1"/><rect y="12" width="16" height="2" rx="1"/></svg>
+          <span>Menu</span>
+        </button>
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="index.html" aria-current="page">Overview</a></li>
+          <li><a href="capabilities.html">Runners & VRAM</a></li>
+          <li><a href="tools.html">MCP Tools</a></li>
+          <li><a href="cli.html">CLI & Hosts</a></li>
+          <li><a href="https://github.com/RIAEvangelist/roshi-model-manager-mcp">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <figure class="hero-banner">
+      <img src="assets/roshi-model-manager-mcp-header.png" alt="Roshi's Model Manager MCP — Sanctuary Hero Banner" />
+    </figure>
+    <section class="hero-copy">
+      <div class="pill-row">
+        <span class="pill">v0.3.0</span>
+        <span class="pill cyan">Core Boot Quartet</span>
+        <span class="pill cyan">https://roshi.models.local/</span>
+        <span class="pill">LLMs &middot; VLMs &middot; ASR &middot; TTS &middot; Decisions &middot; Diffusion</span>
+      </div>
+      <h1>Roshi's Model Manager MCP</h1>
+      <p class="lead">100% local universal AI model manager, task capability resolver, weight deduplicator, and collaborative Smart VRAM orchestrator for Hermes, Antigravity, OpenAI Codex, Claude Code, VS Code, and open-source local AI stacks.</p>
+      <div class="cta-row">
+        <a class="btn primary" href="https://github.com/RIAEvangelist/roshi-model-manager-mcp">GitHub Repository</a>
+        <a class="btn" href="https://pypi.org/project/roshi-model-manager-mcp/">PyPI Package</a>
+        <a class="btn" href="https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.RIAEvangelist/roshi-model-manager-mcp">Official MCP Registry</a>
+        <a class="btn" href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-model-manager-mcp">Glama Directory</a>
+      </div>
+    </section>
+    <div class="notice">
+      <strong>100% Local-First Software:</strong> Installed and run directly on <strong>your own machine, GPU workstation, or private server</strong> — never a cloud SaaS. All model weights, caches, SQLite state, and optional Hugging Face tokens stay strictly on hardware you control.
+    </div>
+    <section class="grid">
+      <article class="card"><h3>Task Capability Resolver</h3><p>Resolve models by task (<code>coding</code>, <code>decision</code>, <code>vlm</code>, <code>asr</code>, <code>tts</code>, <code>embeddings</code>, <code>image</code>, <code>video</code>) — reusing running endpoints before loading anything new.</p><a href="capabilities.html">Explore architecture &rarr;</a></article>
+      <article class="card"><h3>Collaborative Smart VRAM</h3><p>Shared multi-agent leases, queues, pinned models, and actionable <code>memory_plan</code> options instead of silent OOM crashes.</p><a href="capabilities.html">VRAM governance &rarr;</a></article>
+      <article class="card"><h3>20 MCP Tools</h3><p>Scan caches, deduplicate weights, install isolated runners, quantize models, manage leases, and control multi-account HF credentials.</p><a href="tools.html">Browse MCP tools &rarr;</a></article>
+      <article class="card"><h3>Zero-Lock-In Hosts</h3><p>Works natively with Hermes, OpenClaw, Antigravity, Codex, Claude Code, Cursor, VS Code, and Roshi's Environment MCP.</p><a href="cli.html">Quick start &amp; CLI &rarr;</a></article>
+    </section>
+    <section class="card">
+      <h2>Quick Install</h2>
+      <pre><code>pip install roshi-model-manager-mcp
+# Or clone and install plugin + scan caches + start daemon:
+git clone https://github.com/RIAEvangelist/roshi-model-manager-mcp.git
+cd roshi-model-manager-mcp
+.\setup.ps1 -InstallPlugin -ScanSystem -StartDaemon</code></pre>
+    </section>
+  </main>
+  <footer>
+    <span><strong>Roshi's Model Manager MCP</strong> v0.3.0 &middot; 100% Local-First &middot; MIT License</span>
+    <span>
+      <a href="https://github.com/RIAEvangelist/roshi-model-manager-mcp">GitHub</a> &middot;
+      <a href="https://pypi.org/project/roshi-model-manager-mcp/">PyPI</a> &middot;
+      <a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.RIAEvangelist/roshi-model-manager-mcp">MCP Registry</a> &middot;
+      <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-model-manager-mcp">Glama</a>
+    </span>
+  </footer>
+</body>
+</html>

@@ -65,6 +65,12 @@ def main(argv: list[str] | None = None) -> int:
     p_ir.add_argument("--execute", action="store_true")
     p_ir.add_argument("--source", action="store_true", help="Build from source via CMake")
 
+    p_idr = sub.add_parser(
+        "install-default-runners",
+        help="Ensure core local runners (llama.cpp and onnxruntime) are installed (dry-run unless --execute)",
+    )
+    p_idr.add_argument("--execute", action="store_true")
+
     p_models = sub.add_parser("models", help="List indexed models")
     p_models.add_argument("--modality", default=None)
     p_models.add_argument("--runner", default=None)
@@ -213,6 +219,16 @@ def main(argv: list[str] | None = None) -> int:
         except (KeyError, ValueError) as exc:
             _out({"status": "error", "error": str(exc)})
             return 1
+
+    if args.cmd == "install-default-runners":
+        from .db import ModelManagerDB
+        from .installer import ensure_default_runners
+        from .runners.registry import RunnerRegistry
+
+        db = ModelManagerDB(cfg.db_path)
+        reg = RunnerRegistry(cfg, db)
+        _out(ensure_default_runners(cfg, db, reg, dry_run=not args.execute))
+        return 0
 
     if args.cmd == "hosting":
         if args.hosting_cmd == "status":

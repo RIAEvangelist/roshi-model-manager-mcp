@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>CLI & Hosts — Roshi's Model Manager MCP</title>
+  <link rel="icon" type="image/png" href="assets/logo.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="nav.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-logo" href="index.html">
+        <img src="assets/logo.png" alt="" width="32" height="32" />
+        <span>Roshi's Model Manager MCP</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect y="2" width="16" height="2" rx="1"/><rect y="7" width="16" height="2" rx="1"/><rect y="12" width="16" height="2" rx="1"/></svg>
+          <span>Menu</span>
+        </button>
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="capabilities.html">Runners & VRAM</a></li>
+          <li><a href="tools.html">MCP Tools</a></li>
+          <li><a href="cli.html" aria-current="page">CLI & Hosts</a></li>
+          <li><a href="https://github.com/RIAEvangelist/roshi-model-manager-mcp">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero-copy">
+      <h1>CLI &amp; Multi-Host Setup</h1>
+      <p class="lead">Works directly across Hermes, OpenClaw, Antigravity, Codex, Claude Code, Cursor, VS Code, or orchestrated via Roshi's Environment MCP.</p>
+    </section>
+    <section class="card">
+      <h2>Standard MCP Config</h2>
+      <pre><code>{
+  "mcpServers": {
+    "roshi-model-manager-mcp": {
+      "command": "python",
+      "args": ["bootstrap_mcp.py"]
+    }
+  }
+}</code></pre>
+    </section>
+    <section class="card">
+      <h2>Standalone CLI</h2>
+      <pre><code>roshi-models doctor
+roshi-models scan
+roshi-models find-task coding
+roshi-models status
+roshi-models hosting open-dashboard</code></pre>
+    </section>
+    <section class="card">
+      <h2>Workday Orchestration (Environment MCP)</h2>
+      <p>Pair with <a href="https://riaevangelist.github.io/roshi-environment-mcp/">Roshi's Environment MCP</a> (<code>https://roshi.env.local/</code>) for 1-click workday stacks (<code>daily-dev</code>, <code>voice-studio</code>, <code>multimodal-studio</code>) and cross-MCP model CRUD.</p>
+    </section>
+  </main>
+  <footer>
+    <span><strong>Roshi's Model Manager MCP</strong> v0.3.0 &middot; 100% Local-First &middot; MIT License</span>
+    <span>
+      <a href="https://github.com/RIAEvangelist/roshi-model-manager-mcp">GitHub</a> &middot;
+      <a href="https://pypi.org/project/roshi-model-manager-mcp/">PyPI</a> &middot;
+      <a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.RIAEvangelist/roshi-model-manager-mcp">MCP Registry</a> &middot;
+      <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-model-manager-mcp">Glama</a>
+    </span>
+  </footer>
+</body>
+</html>

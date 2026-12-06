@@ -148,7 +148,7 @@ class OnnxRuntimeAdapter(RunnerAdapter):
     formats = ("onnx",)
     default_port = 8085
     install_strategy = "isolated_venv"
-    pip_packages = ("onnxruntime-gpu", "onnxruntime-genai", "optimum[onnxruntime]", "transformers", "numpy")
+    pip_packages = ("onnxruntime", "transformers", "tokenizers", "numpy", "huggingface-hub")
     supports_quantize = True
 
     def detect(self) -> dict[str, Any]:
@@ -210,6 +210,8 @@ class OnnxRuntimeAdapter(RunnerAdapter):
             str(model.get("modality", "decision")),
             "--port",
             str(use_port),
+            "--device",
+            "cpu" if gpu_layers == 0 else "auto",
         ]
         if extra_args:
             cmd.extend(extra_args)
@@ -220,7 +222,7 @@ class OnnxRuntimeAdapter(RunnerAdapter):
             health_url=f"http://127.0.0.1:{use_port}/health",
             port=use_port,
             env=dict(extra_env or {}),
-            notes="Runs ONNX Runtime worker (DeBERTa/Luna decision models, embeddings, rerankers, Kokoro TTS).",
+            notes="Runs ONNX Runtime worker (/v1/embeddings, /v1/rerank, /v1/classify for DeBERTa/ModernBERT/HHEM/embeddings).",
         )
 
 
@@ -292,6 +294,8 @@ class TransformersAdapter(RunnerAdapter):
             str(model.get("modality", "decision")),
             "--port",
             str(use_port),
+            "--device",
+            "cpu" if gpu_layers == 0 else "auto",
         ]
         if extra_args:
             cmd.extend(extra_args)
@@ -302,7 +306,7 @@ class TransformersAdapter(RunnerAdapter):
             health_url=f"http://127.0.0.1:{use_port}/health",
             port=use_port,
             env=dict(extra_env or {}),
-            notes="Runs local Transformers worker (calibrated DeBERTa/Luna decision & eval models, rerankers, embeddings, PyTorch models).",
+            notes="Runs local Transformers worker (/v1/embeddings, /v1/rerank, /v1/classify for DeBERTa/HHEM/rerankers/embeddings).",
         )
 
 
@@ -359,7 +363,9 @@ class WhisperCppAdapter(RunnerAdapter):
     supports_source_build = True
 
     def detect(self) -> dict[str, Any]:
-        server = self._find_binary(("whisper-server", "whisper-cli", "main"))
+        # Avoid bare "main" on Windows where C:\Windows\System32\main.CPL matches via PATHEXT
+        candidates = ("whisper-server", "whisper-cli") if sys.platform == "win32" else ("whisper-server", "whisper-cli", "main")
+        server = self._find_binary(candidates)
         version = self._probe_version(server, ["--help"]) if server else None
         return self.status_dict(
             installed=bool(server),

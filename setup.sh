@@ -6,6 +6,7 @@ INSTALL_PLUGIN=0
 START_DAEMON=0
 INSTALL_AUTOSTART=0
 SCAN_SYSTEM=0
+SKIP_DEFAULT_RUNNERS=0
 
 for arg in "$@"; do
   case "$arg" in
@@ -13,6 +14,7 @@ for arg in "$@"; do
     --start-daemon) START_DAEMON=1 ;;
     --install-autostart) INSTALL_AUTOSTART=1 ;;
     --scan) SCAN_SYSTEM=1 ;;
+    --skip-default-runners) SKIP_DEFAULT_RUNNERS=1 ;;
     *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
 done
@@ -43,6 +45,11 @@ fi
 printf "ok\n" > "$VENV_DIR/.deps_ready_v1"
 
 export PYTHONPATH="$REPO_ROOT${PYTHONPATH:+:$PYTHONPATH}"
+
+if [[ "$SKIP_DEFAULT_RUNNERS" -eq 0 ]]; then
+  echo "==> Ensuring core local runners (llama.cpp + onnxruntime) are installed..."
+  "$VENV_DIR/bin/python" -m model_manager_mcp.cli install-default-runners --execute
+fi
 
 if [[ "$SCAN_SYSTEM" -eq 1 ]]; then
   "$VENV_DIR/bin/python" -m model_manager_mcp.cli scan

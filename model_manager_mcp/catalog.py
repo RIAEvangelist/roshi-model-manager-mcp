@@ -46,6 +46,34 @@ SOURCE_PRIORITY: dict[str, int] = {
 CURATED_CATALOG: list[dict[str, Any]] = [
     # --- Decision & Eval Models (Jev / Luna / Google Decisions style, 100% local) ---
     {
+        "curated_id": "modernbert-base-nli-onnx",
+        "display_name": "ModernBERT-base NLI & Wake-Gate Decision Model (ONNX INT8, 8K ctx)",
+        "modality": "decision",
+        "task_tags": ["decision", "eval", "nli", "classify", "routing", "guardrail", "wake-gate", "cpu", "modernbert"],
+        "format": "onnx",
+        "compatible_runners": ["onnxruntime", "transformers"],
+        "preferred_runner": "onnxruntime",
+        "source_uri": "hf://onnx-community/ModernBERT-base-nli-ONNX:onnx/model_int8.onnx",
+        "estimated_vram_mb": 320,
+        "disk_gb": 0.14,
+        "quality_tier": "high",
+        "notes": "2025/2026 ModernBERT encoder pre-exported to ONNX INT8 (144 MB, 8,192-token context vs DeBERTa's 512 limit, 0 MiB GPU VRAM on CPU) for inline message routing, wake-gating, and zero-shot triage.",
+    },
+    {
+        "curated_id": "deberta-v3-small-nli-onnx",
+        "display_name": "DeBERTa-v3-small NLI & Wake-Gate Decision Model (ONNX INT8)",
+        "modality": "decision",
+        "task_tags": ["decision", "eval", "nli", "classify", "routing", "guardrail", "wake-gate", "cpu", "deberta"],
+        "format": "onnx",
+        "compatible_runners": ["onnxruntime", "transformers"],
+        "preferred_runner": "onnxruntime",
+        "source_uri": "hf://Xenova/nli-deberta-v3-small:onnx/model_int8.onnx",
+        "estimated_vram_mb": 320,
+        "disk_gb": 0.15,
+        "quality_tier": "fast",
+        "notes": "Classic DeBERTa-v3-small NLI pre-exported to ONNX INT8 (154 MB, 512-token context, 8-20ms CPU, 0 MiB GPU VRAM) for entailment, routing, and zero-shot triage.",
+    },
+    {
         "curated_id": "deberta-v3-large-nli-eval",
         "display_name": "DeBERTa-v3-large NLI & Zero-Shot Decision Model",
         "modality": "decision",
@@ -74,34 +102,90 @@ CURATED_CATALOG: list[dict[str, Any]] = [
         "notes": "Fast calibrated local RAG faithfulness / hallucination scoring model.",
     },
     {
-        "curated_id": "gemma-3-4b-decision-gguf",
-        "display_name": "Gemma 3 4B IT (Q4_K_M — Local Logprob Decision & Triage)",
+        "curated_id": "qwen35-4b-decision-gguf",
+        "display_name": "Qwen 3.5 4B (Q4_K_M — Fast Local Logprob Decision & Triage)",
         "modality": "decision",
-        "task_tags": ["decision", "eval", "triage", "routing", "rubric", "calibrated", "jev", "llm"],
+        "task_tags": ["decision", "eval", "triage", "routing", "rubric", "calibrated", "jev", "llm", "json"],
         "format": "gguf",
         "compatible_runners": ["llama.cpp", "ollama"],
         "preferred_runner": "llama.cpp",
-        "source_uri": "hf://bartowski/google_gemma-3-4b-it-GGUF",
-        "estimated_vram_mb": 3400,
-        "disk_gb": 2.6,
-        "quality_tier": "fast",
-        "notes": "Compact local Google Gemma model ideal for single-pass logprob calibrated yes/no, multi-choice & rubric decisions via llama.cpp.",
+        "source_uri": "hf://unsloth/Qwen3.5-4B-GGUF",
+        "estimated_vram_mb": 3200,
+        "disk_gb": 2.7,
+        "quality_tier": "high",
+        "notes": "2026 256K-context small decision/JSON LLM ideal for single-pass calibrated logprob decisions and structured triage via llama.cpp.",
     },
     {
-        "curated_id": "qwen25-7b-decision-gguf",
-        "display_name": "Qwen 2.5 7B Instruct (Q4_K_M — High-Accuracy Local Decision & Judge)",
-        "modality": "decision",
-        "task_tags": ["decision", "eval", "judge", "rubric", "calibrated", "jev", "llm"],
+        "curated_id": "qwen3-reranker-4b-gguf",
+        "display_name": "Qwen3 Reranker 4B (Q4_K_M — High-Precision Cross-Encoder & Faithfulness Judge)",
+        "modality": "reranker",
+        "task_tags": ["reranker", "rerank", "cross-encoder", "decision", "eval", "judge", "rag"],
+        "format": "gguf",
+        "compatible_runners": ["llama.cpp", "transformers"],
+        "preferred_runner": "llama.cpp",
+        "source_uri": "hf://mradermacher/Qwen3-Reranker-4B-GGUF",
+        "estimated_vram_mb": 3000,
+        "disk_gb": 2.5,
+        "quality_tier": "flagship",
+        "notes": "32K-context cross-encoder reranker & listwise faithfulness verifier for complex multi-message RAG and agent board routing.",
+    },
+    # --- LLMs & VLMs ---
+    {
+        "curated_id": "qwen35-9b-instruct-gguf",
+        "display_name": "Qwen 3.5 9B (Q4_K_M — High-Reliability Local Synthesis & JSON LLM)",
+        "modality": "llm",
+        "task_tags": ["llm", "chat", "json", "reasoning", "instruct", "decision", "distillation"],
         "format": "gguf",
         "compatible_runners": ["llama.cpp", "ollama"],
         "preferred_runner": "llama.cpp",
-        "source_uri": "hf://bartowski/Qwen2.5-7B-Instruct-GGUF",
-        "estimated_vram_mb": 5600,
-        "disk_gb": 4.7,
-        "quality_tier": "high",
-        "notes": "Strong structured reasoning for local policy/rubric evaluation and calibrated logprob decision cascades.",
+        "source_uri": "hf://unsloth/Qwen3.5-9B-GGUF",
+        "estimated_vram_mb": 6400,
+        "disk_gb": 5.6,
+        "quality_tier": "flagship",
+        "notes": "Top-tier 2026 9B local LLM (256K context, strong IFEval & strict JSON/tool reliability) fitting comfortably alongside heavy workloads on 16-24 GB GPUs.",
     },
-    # --- LLMs & VLMs ---
+    {
+        "curated_id": "gemma-4-12b-it-gguf",
+        "display_name": "Gemma 4 12B Unified IT (Official Google QAT Q4_0 — Apache 2.0)",
+        "modality": "llm",
+        "task_tags": ["llm", "vlm", "chat", "json", "reasoning", "instruct", "decision"],
+        "format": "gguf",
+        "compatible_runners": ["llama.cpp", "ollama"],
+        "preferred_runner": "llama.cpp",
+        "source_uri": "hf://google/gemma-4-12B-it-qat-q4_0-gguf:gemma-4-12b-it-qat-q4_0.gguf",
+        "estimated_vram_mb": 8200,
+        "disk_gb": 6.5,
+        "quality_tier": "flagship",
+        "notes": "Official Google Quantization-Aware Trained (QAT) Gemma 4 12B (6.5 GB, Apache 2.0, 256K context, strong multi-step logic & schema formatting).",
+    },
+    {
+        "curated_id": "gemma-4-e4b-it-gguf",
+        "display_name": "Gemma 4 E4B IT (Official Google QAT Q4_0 — Fast Compact)",
+        "modality": "decision",
+        "task_tags": ["decision", "eval", "triage", "routing", "llm", "json", "calibrated"],
+        "format": "gguf",
+        "compatible_runners": ["llama.cpp", "ollama"],
+        "preferred_runner": "llama.cpp",
+        "source_uri": "hf://google/gemma-4-E4B-it-qat-q4_0-gguf:gemma-4-E4B_q4_0-it.gguf",
+        "estimated_vram_mb": 5800,
+        "disk_gb": 4.8,
+        "quality_tier": "high",
+        "notes": "Official Google QAT Gemma 4 E4B (4.8 GB, 128K ctx) — compact, fast local decision & synthesis model.",
+    },
+    {
+        "curated_id": "gemma-4-26b-a4b-it-gguf",
+        "display_name": "Gemma 4 26B-A4B MoE IT (MXFP4_MOE — 4.2B Active Params High-Speed MoE)",
+        "modality": "llm",
+        "task_tags": ["llm", "vlm", "chat", "reasoning", "coding", "decision"],
+        "format": "gguf",
+        "compatible_runners": ["llama.cpp", "ollama"],
+        "preferred_runner": "llama.cpp",
+        "source_uri": "hf://unsloth/gemma-4-26B-A4B-it-GGUF:gemma-4-26B-A4B-it-MXFP4_MOE.gguf",
+        "estimated_vram_mb": 16800,
+        "disk_gb": 15.4,
+        "quality_tier": "flagship",
+        "notes": "26B MoE with only 4.2B active parameters per token (native Blackwell MXFP4) — flagship 256K reasoning at small-model latency on 24 GB GPUs.",
+    },
     {
         "curated_id": "qwen25-14b-instruct-gguf",
         "display_name": "Qwen 2.5 14B Instruct (Q4_K_M)",
@@ -1008,9 +1092,27 @@ def find_models_for_task(
         "whisper.cpp": {"asr"},
         "stable-diffusion.cpp": {"image"},
     }
+    ollama_has_models: bool | None = None
     for ext in external_procs:
-        if modality in kind_modalities.get(ext.get("detected_kind", ""), set()):
-            external_matches.append(ext)
+        kind = ext.get("detected_kind", "")
+        if modality not in kind_modalities.get(kind, set()):
+            continue
+        if kind == "ollama":
+            # Avoid false-positive availability when ollama.exe is running with 0 pulled models
+            if ollama_has_models is None:
+                ollama_has_models = any(m.get("source") == "ollama" for m in all_models)
+                if not ollama_has_models:
+                    ep = (ext.get("endpoint_url") or "http://127.0.0.1:11434").rstrip("/")
+                    try:
+                        with httpx.Client(trust_env=False, timeout=0.6) as hc:
+                            r = hc.get(f"{ep}/api/tags")
+                            if r.status_code == 200:
+                                ollama_has_models = bool(r.json().get("models"))
+                    except Exception:
+                        ollama_has_models = False
+            if not ollama_has_models:
+                continue
+        external_matches.append(ext)
 
     # Curated hardware-matched recommendations
     curated_matches: list[dict[str, Any]] = []

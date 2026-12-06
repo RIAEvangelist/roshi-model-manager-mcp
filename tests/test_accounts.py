@@ -324,23 +324,23 @@ def test_auth_json_valid_and_huggingface_only() -> None:
     assert isinstance(hf.get("setupInstructions"), str) and hf["setupInstructions"].strip()
 
 
-def test_version_bumped_to_0_2_0() -> None:
-    assert __version__ == "0.2.0"
-    assert 'version = "0.2.0"' in (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))["version"] == "0.2.0"
+def test_version_consistency_across_manifests() -> None:
+    assert __version__ == "0.3.0"
+    assert f'version = "{__version__}"' in (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))["version"] == __version__
     server_json = json.loads((REPO_ROOT / "server.json").read_text(encoding="utf-8"))
-    assert server_json["version"] == "0.2.0"
-    assert server_json["packages"][0]["version"] == "0.2.0"
+    assert server_json["version"] == __version__
+    assert server_json["packages"][0]["version"] == __version__
     assert (
         json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
-        == "0.2.0"
+        == __version__
     )
     mkt = json.loads((REPO_ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
-    assert mkt["metadata"]["version"] == "0.2.0"
-    assert mkt["plugins"][0]["version"] == "0.2.0"
+    assert mkt["metadata"]["version"] == __version__
+    assert mkt["plugins"][0]["version"] == __version__
     assert (
         json.loads((REPO_ROOT / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
-        == "0.2.0"
+        == __version__
     )
 
 

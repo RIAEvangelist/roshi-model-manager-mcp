@@ -28,6 +28,35 @@ from .hardware import detect_gpus
 from .runners.registry import RunnerRegistry
 
 
+DEFAULT_CORE_RUNNERS: tuple[str, ...] = ("llama.cpp", "onnxruntime")
+
+
+def _select_cudart_companion_asset(assets: list[dict[str, Any]], primary_asset_name: str) -> dict[str, Any] | None:
+    """Find the matching cudart DLL bundle (same CUDA version + arch) for Windows CUDA llama.cpp releases."""
+    prim = primary_asset_name.lower()
+    if "win" not in prim or ("cuda" not in prim and "cu12" not in prim and "cu13" not in prim):
+        return None
+    import re as _re
+
+    m = _re.search(r"cu(?:da[-_]?)?(\d+\.\d+)", prim)
+    ver_tag = m.group(1) if m else ""
+    want_arm64 = "arm64" in prim or "aarch64" in prim
+    want_x64 = "x64" in prim or "x86_64" in prim or "amd64" in prim
+    candidates: list[dict[str, Any]] = []
+    for a in assets:
+        name = str(a.get("name", "")).lower()
+        if "cudart" not in name or "win" not in name or not name.endswith(".zip"):
+            continue
+        if want_x64 and ("arm64" in name or "aarch64" in name):
+            continue
+        if want_arm64 and ("x64" in name or "x86_64" in name or "amd64" in name):
+            continue
+        if ver_tag and ver_tag in name:
+            return a
+        candidates.append(a)
+    return candidates[0] if candidates else None
+
+
 def _select_github_release_asset(
     assets: list[dict[str, Any]],
     has_nvidia: bool,
@@ -56,10 +85,16 @@ def _select_github_release_asset(
 
         if arch_low in ("amd64", "x86_64") and ("x64" in name or "x86_64" in name or "amd64" in name):
             score += 20
+        elif arch_low in ("amd64", "x86_64") and ("arm64" in name or "aarch64" in name):
+            continue
         elif arch_low in ("arm64", "aarch64") and ("arm64" in name or "aarch64" in name):
             score += 20
+        elif arch_low in ("arm64", "aarch64") and ("x64" in name or "x86_64" in name or "amd64" in name):
+            continue
 
-        if has_nvidia and ("cuda" in name or "cu12" in name or "cu13" in name):
+        if has_nvidia and ("cuda-13" in name or "cu13" in name):
+            score += 45
+        elif has_nvidia and ("cuda" in name or "cu12" in name):
             score += 40
         elif "vulkan" in name:
             score += 25 if has_nvidia else 35
@@ -171,6 +206,9 @@ def install_runner(
     # --- Strategy 2: Isolated Python venv ---
     if adapter.install_strategy == "isolated_venv":
         pkgs = list(adapter.pip_packages)
+        if runner_id == "onnxruntime" and has_nvidia and "onnxruntime" in pkgs and "onnxruntime-gpu" not in pkgs:
+            # Prefer onnxruntime-gpu on NVIDIA hosts with seamless fallback to CPU onnxruntime
+            pkgs = ["onnxruntime-gpu" if p == "onnxruntime" else p for p in pkgs]
         extra_idx = "https://download.pytorch.org/whl/cu128" if (has_nvidia and "torch" in pkgs) else None
         plan["packages"] = pkgs
         plan["extra_index_url"] = extra_idx
@@ -197,7 +235,15 @@ def install_runner(
             write_comfyui_model_paths(comfy_dir, cfg.vault_dir)
         else:
             if pkgs:
-                _pip_install(venv_py, pkgs, extra_index_url=extra_idx)
+                try:
+                    _pip_install(venv_py, pkgs, extra_index_url=extra_idx)
+                except subprocess.CalledProcessError:
+                    if runner_id == "onnxruntime" and "onnxruntime-gpu" in pkgs:
+                        fallback_pkgs = ["onnxruntime" if p == "onnxruntime-gpu" else p for p in pkgs]
+                        plan["fallback_packages"] = fallback_pkgs
+                        _pip_install(venv_py, fallback_pkgs)
+                    else:
+                        raise
         info = adapter.detect()
         db.upsert_runner(info)
         db.add_event("runner_installed", f"Installed isolated venv runner {runner_id}.", {"runner_id": runner_id})
@@ -206,16 +252,38 @@ def install_runner(
     # --- Strategy 3: Prebuilt GitHub binary release ---
     if adapter.install_strategy == "prebuilt_binary" and adapter.github_repo:
         release_url = f"https://api.github.com/repos/{adapter.github_repo}/releases/latest"
+        headers = {"Accept": "application/vnd.github+json"}
         try:
-            r = httpx.get(release_url, timeout=10.0, headers={"Accept": "application/vnd.github+json"})
+            r = httpx.get(release_url, timeout=10.0, headers=headers)
             r.raise_for_status()
             rel = r.json()
-            asset = _select_github_release_asset(rel.get("assets", []), has_nvidia, os_name, arch)
+            assets_list = rel.get("assets", [])
+            asset = _select_github_release_asset(assets_list, has_nvidia, os_name, arch)
+            # Some repos (e.g. ggml-org/llama.cpp) tag non-binary releases as /latest while shipping binaries on bXXXX releases
+            if not asset:
+                r_all = httpx.get(
+                    f"https://api.github.com/repos/{adapter.github_repo}/releases?per_page=10",
+                    timeout=10.0,
+                    headers=headers,
+                )
+                if r_all.status_code == 200:
+                    for cand_rel in r_all.json():
+                        cand_assets = cand_rel.get("assets", [])
+                        cand_asset = _select_github_release_asset(cand_assets, has_nvidia, os_name, arch)
+                        if cand_asset:
+                            rel = cand_rel
+                            assets_list = cand_assets
+                            asset = cand_asset
+                            break
             plan["release_tag"] = rel.get("tag_name")
             if asset:
                 plan["asset_name"] = asset.get("name")
                 plan["asset_size_mb"] = round(int(asset.get("size", 0)) / (1024 * 1024), 1)
                 plan["download_url"] = asset.get("browser_download_url")
+                cudart = _select_cudart_companion_asset(assets_list, str(asset.get("name") or ""))
+                if cudart:
+                    plan["cudart_asset_name"] = cudart.get("name")
+                    plan["cudart_download_url"] = cudart.get("browser_download_url")
             else:
                 plan["note"] = "No matching prebuilt archive found in latest release; pass build_from_source=True to compile locally."
         except Exception as exc:
@@ -227,14 +295,19 @@ def install_runner(
             return {"status": "error", "error": "Could not resolve prebuilt download URL.", "plan": plan}
 
         adapter.managed_bin_dir.mkdir(parents=True, exist_ok=True)
-        archive_path = adapter.managed_bin_dir / str(plan["asset_name"])
-        with httpx.stream("GET", str(plan["download_url"]), follow_redirects=True, timeout=300.0) as resp:
-            resp.raise_for_status()
-            with archive_path.open("wb") as f:
-                for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
-                    f.write(chunk)
-        _extract_archive(archive_path, adapter.managed_bin_dir)
-        archive_path.unlink(missing_ok=True)
+        for name_key, url_key in (("asset_name", "download_url"), ("cudart_asset_name", "cudart_download_url")):
+            dl_url = plan.get(url_key)
+            dl_name = plan.get(name_key)
+            if not dl_url or not dl_name:
+                continue
+            archive_path = adapter.managed_bin_dir / str(dl_name)
+            with httpx.stream("GET", str(dl_url), follow_redirects=True, timeout=300.0) as resp:
+                resp.raise_for_status()
+                with archive_path.open("wb") as f:
+                    for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
+                        f.write(chunk)
+            _extract_archive(archive_path, adapter.managed_bin_dir)
+            archive_path.unlink(missing_ok=True)
         info = adapter.detect()
         db.upsert_runner(info)
         db.add_event("runner_installed", f"Installed prebuilt binary runner {runner_id} ({plan.get('release_tag')}).", {"runner_id": runner_id})
@@ -248,6 +321,32 @@ def install_runner(
     elif runner_id == "lmstudio":
         plan["manual_commands"] = ["Download LM Studio from https://lmstudio.ai and enable the 'lms' CLI."]
     return {"status": "dry_run" if dry_run else "manual_install_required", "plan": plan}
+
+
+def ensure_default_runners(
+    cfg: ManagerConfig,
+    db: ModelManagerDB,
+    registry: RunnerRegistry,
+    runners: tuple[str, ...] = DEFAULT_CORE_RUNNERS,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Install core local AI runners (llama.cpp + onnxruntime) if not already installed."""
+    results: dict[str, Any] = {}
+    for rid in runners:
+        adapter = registry.get(rid)
+        if not adapter:
+            results[rid] = {"status": "unknown_runner"}
+            continue
+        cur = adapter.detect()
+        db.upsert_runner(cur)
+        if cur.get("installed"):
+            results[rid] = {"status": "already_installed", "runner": cur}
+            continue
+        try:
+            results[rid] = install_runner(cfg, db, registry, rid, dry_run=dry_run)
+        except Exception as exc:
+            results[rid] = {"status": "error", "error": str(exc)}
+    return {"status": "ok", "runners": results}
 
 
 def uninstall_runner(cfg: ManagerConfig, db: ModelManagerDB, registry: RunnerRegistry, runner_id: str, dry_run: bool = True) -> dict[str, Any]:

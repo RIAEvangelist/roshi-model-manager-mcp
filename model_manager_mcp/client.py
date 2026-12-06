@@ -44,6 +44,8 @@ class ModelManagerClient:
                         params=clean_params,
                         headers=self._headers(),
                     )
+                    if r.status_code >= 500:
+                        r.raise_for_status()
                     return r.json()
             except (httpx.HTTPError, OSError) as exc:
                 last_exc = exc
@@ -64,6 +66,8 @@ class ModelManagerClient:
                         json=payload or {},
                         headers=self._headers(),
                     )
+                    if r.status_code >= 500:
+                        r.raise_for_status()
                     return r.json()
             except (httpx.HTTPError, OSError) as exc:
                 last_exc = exc

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>MCP Tools — Roshi's Model Manager MCP</title>
+  <link rel="icon" type="image/png" href="assets/logo.png" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="nav.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-logo" href="index.html">
+        <img src="assets/logo.png" alt="" width="32" height="32" />
+        <span>Roshi's Model Manager MCP</span>
+      </a>
+      <nav class="site-nav" aria-label="Primary">
+        <button class="menu-button" type="button" popovertarget="site-menu" popovertargetaction="toggle" aria-controls="site-menu">
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect y="2" width="16" height="2" rx="1"/><rect y="7" width="16" height="2" rx="1"/><rect y="12" width="16" height="2" rx="1"/></svg>
+          <span>Menu</span>
+        </button>
+        <ul id="site-menu" class="site-menu" popover="auto">
+          <li><a href="index.html">Overview</a></li>
+          <li><a href="capabilities.html">Runners & VRAM</a></li>
+          <li><a href="tools.html" aria-current="page">MCP Tools</a></li>
+          <li><a href="cli.html">CLI & Hosts</a></li>
+          <li><a href="https://github.com/RIAEvangelist/roshi-model-manager-mcp">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero-copy">
+      <h1>MCP Tool Reference</h1>
+      <p class="lead">All 20 tools exposed over MCP <code>stdio</code>, backed by the Supervisor Daemon at <code>https://roshi.models.local/</code>.</p>
+    </section>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Tool</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td><code>model_manager_doctor</code></td><td>Inspect GPUs, VRAM headroom, runner binaries, venvs, and daemon health.</td></tr>
+          <tr><td><code>manage_daemon</code></td><td>Start, stop, restart, or inspect the always-on Supervisor Daemon.</td></tr>
+          <tr><td><code>open_dashboard</code></td><td>Launch the native desktop app / installed PWA at <code>https://roshi.models.local/</code>.</td></tr>
+          <tr><td><code>manage_hosting</code></td><td>Switch between <code>local_only</code> and Bearer-protected <code>intranet</code> hosting; rotate tokens.</td></tr>
+          <tr><td><code>scan_system_models</code></td><td>Discover and index existing local model weights across system caches without moving files.</td></tr>
+          <tr><td><code>find_models_for_task</code></td><td>Rank running, installed, and curated candidate models for a task modality.</td></tr>
+          <tr><td><code>search_compatible_models</code></td><td>Search local catalog, curated stacks, and Hugging Face Hub filtered by hardware fit.</td></tr>
+          <tr><td><code>ensure_task_model</code></td><td>Ensure a model for a task is running (reusing active instances) and acquire a shared lease.</td></tr>
+          <tr><td><code>manage_runners</code></td><td>List, inspect, install, or uninstall runner binaries and isolated venvs (<code>dry_run</code> first).</td></tr>
+          <tr><td><code>manage_models</code></td><td>Pull, quantize, update, tag, or remove local models safely with <code>dry_run</code> preview.</td></tr>
+          <tr><td><code>deduplicate_models</code></td><td>Find duplicate weights by SHA-256 and link them cleanly after dry-run preview.</td></tr>
+          <tr><td><code>manage_profiles</code></td><td>Save and apply reusable launch profiles (context size, GPU layers, quant settings).</td></tr>
+          <tr><td><code>start_model</code> / <code>stop_model</code> / <code>restart_model</code></td><td>Lifecycle control with VRAM reservation checks and structured <code>memory_plan</code> responses.</td></tr>
+          <tr><td><code>get_running_status</code></td><td>View live GPU memory, managed instances, active leases, queues, and external GPU PIDs.</td></tr>
+          <tr><td><code>manage_leases_and_queue</code></td><td>Acquire, renew, pin, release leases, inspect queues, or preview external stop approvals.</td></tr>
+          <tr><td><code>get_model_logs</code></td><td>Tail logs for any managed model runner instance.</td></tr>
+          <tr><td><code>list_accounts</code> / <code>manage_accounts</code></td><td>Manage secret-safe masked Hugging Face account entries for gated downloads.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+  <footer>
+    <span><strong>Roshi's Model Manager MCP</strong> v0.3.0 &middot; 100% Local-First &middot; MIT License</span>
+    <span>
+      <a href="https://github.com/RIAEvangelist/roshi-model-manager-mcp">GitHub</a> &middot;
+      <a href="https://pypi.org/project/roshi-model-manager-mcp/">PyPI</a> &middot;
+      <a href="https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.RIAEvangelist/roshi-model-manager-mcp">MCP Registry</a> &middot;
+      <a href="https://glama.ai/mcp/servers/@RIAEvangelist/roshi-model-manager-mcp">Glama</a>
+    </span>
+  </footer>
+</body>
+</html>
