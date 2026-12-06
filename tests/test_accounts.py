@@ -38,6 +38,10 @@ def _clean_auth_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("ROSHI_MODEL_STATE_DIR", str(tmp_path / "state"))
+    # Isolate from any real host ~/.roshi-environment-mcp/hf_auth.json PKCE OAuth file.
+    fake_home = tmp_path / "fake_home"
+    fake_home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
 
 
 def test_account_crud_and_default_switching(tmp_path: Path) -> None:

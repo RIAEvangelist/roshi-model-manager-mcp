@@ -6,11 +6,12 @@ import argparse
 import getpass
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from .accounts import AccountStore
 from .client import ModelManagerClient, integration_snippets
-from .config import load_config
+from .config import CANONICAL_DAEMON_HOSTNAME, load_config
 from .daemon import (
     install_os_autostart,
     is_daemon_running,
@@ -19,6 +20,7 @@ from .daemon import (
     start_daemon_background,
     stop_daemon_background,
 )
+from .desktop_app import install_local_desktop_app, open_dashboard_window
 from .hosting import get_hosting_info, set_hosting_mode
 
 
@@ -122,6 +124,17 @@ def main(argv: list[str] | None = None) -> int:
     host_sub.add_parser("rotate-token", help="Rotate the Intranet Bearer token cleanly (never prints raw token)")
     host_sub.add_parser("start", help="Start the daemon under current hosting mode")
     host_sub.add_parser("stop", help="Stop the running daemon")
+    p_h_open = host_sub.add_parser(
+        "open-dashboard",
+        help="Start daemon if needed and open Roshi's Model Manager as a native desktop app window",
+    )
+    p_h_open.add_argument("--no-prefer-installed", action="store_true", help="Always launch chromeless browser --app mode directly")
+    p_h_open.add_argument("--path", default="/", help="Optional initial dashboard path (default /)")
+    p_h_inst = host_sub.add_parser(
+        "install-app",
+        help="Install Roshi's Model Manager as an OS-native local desktop app shortcut (Start Menu + Desktop)",
+    )
+    p_h_inst.add_argument("--no-desktop-shortcut", action="store_true", help="Skip creating a Desktop shortcut")
 
     p_acc = sub.add_parser("accounts", help="Manage multi-account Hugging Face and custom endpoint credentials")
     acc_sub = p_acc.add_subparsers(dest="acc_cmd", required=True)
@@ -249,6 +262,32 @@ def main(argv: list[str] | None = None) -> int:
             info["daemon"] = res
             _out(info)
             return 0
+        if args.hosting_cmd == "open-dashboard":
+            res = open_dashboard_window(
+                app_name="Roshi's Model Manager",
+                short_name="Roshi Models",
+                canonical_hostname=CANONICAL_DAEMON_HOSTNAME,
+                port=cfg.daemon_port,
+                state_dir=cfg.state_dir,
+                ensure_daemon=lambda: start_daemon_background(cfg),
+                start_path=args.path,
+                prefer_installed=not args.no_prefer_installed,
+            )
+            _out(res)
+            return 0 if res.get("opened") else 1
+        if args.hosting_cmd == "install-app":
+            logo_path = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
+            res = install_local_desktop_app(
+                app_name="Roshi's Model Manager",
+                short_name="Roshi Models",
+                canonical_hostname=CANONICAL_DAEMON_HOSTNAME,
+                port=cfg.daemon_port,
+                logo_path=logo_path if logo_path.exists() else None,
+                state_dir=cfg.state_dir,
+                create_desktop_shortcut=not args.no_desktop_shortcut,
+            )
+            _out(res)
+            return 0 if res.get("installed") else 1
 
     if args.cmd == "daemon":
         if args.action == "foreground":

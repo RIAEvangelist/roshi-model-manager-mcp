@@ -21,9 +21,17 @@ import psutil
 
 from .accounts import AccountStore
 from .catalog import deduplicate_models, find_models_for_task, scan_system_models
-from .config import ManagerConfig, load_config
+from .config import CANONICAL_DAEMON_HOSTNAME, ManagerConfig, load_config
 from .dashboard import DASHBOARD_HTML
 from .db import ModelManagerDB
+from .desktop_app import (
+    SERVICE_WORKER_JS,
+    build_manifest_json,
+    dismiss_app_install_prompt,
+    get_app_install_status,
+    install_local_desktop_app,
+    open_dashboard_window,
+)
 from .discovery import search_compatible_models
 from .hardware import get_system_telemetry
 from .hosting import (
@@ -160,7 +168,10 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
 
         def _check_auth(self, path: str = "") -> bool:
             clean_path = path or urllib.parse.urlparse(self.path).path
-            if clean_path == "/" or clean_path == "/api/v1/health" or clean_path.startswith("/assets/"):
+            if (
+                clean_path in ("/", "/api/v1/health", "/manifest.webmanifest", "/sw.js")
+                or clean_path.startswith("/assets/")
+            ):
                 return True
             is_local = self._is_local_client()
             live_intranet, live_token, has_env_token = self._live_auth_state()
@@ -172,8 +183,8 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                 self._send_json(401, {"status": "unauthorized", "error": "Missing or invalid Bearer token."})
                 return False
 
-            # Loopback client: allow local hosting control plane without token.
-            if clean_path == "/api/v1/hosting":
+            # Loopback client: allow local hosting & desktop-app control plane without token.
+            if clean_path == "/api/v1/hosting" or clean_path.startswith("/api/v1/app/"):
                 return True
 
             if has_env_token or (require_auth and not live_intranet):
@@ -224,6 +235,45 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                 self.send_header("Content-Length", str(len(html)))
                 self.end_headers()
                 self.wfile.write(html)
+                return
+
+            if path == "/manifest.webmanifest":
+                manifest = build_manifest_json(
+                    app_name="Roshi's Model Manager",
+                    short_name="Roshi Models",
+                    description="100% local universal AI model manager, task resolver, deduplicator, and collaborative VRAM governor.",
+                    canonical_url=f"https://{CANONICAL_DAEMON_HOSTNAME}/",
+                )
+                raw = json.dumps(manifest, indent=2).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if path == "/sw.js":
+                raw = SERVICE_WORKER_JS.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Service-Worker-Allowed", "/")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+
+            if path == "/api/v1/app/status":
+                self._send_json(
+                    200,
+                    get_app_install_status(
+                        app_name="Roshi's Model Manager",
+                        short_name="Roshi Models",
+                        canonical_hostname=CANONICAL_DAEMON_HOSTNAME,
+                        state_dir=core.cfg.state_dir,
+                    ),
+                )
                 return
 
             if path.startswith("/assets/"):
@@ -369,11 +419,55 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
 
         def do_POST(self) -> None:
             path = urllib.parse.urlparse(self.path).path
+            if path in ("/api/v1/app/install", "/api/v1/app/dismiss-install", "/api/v1/app/open"):
+                if not self._is_local_client():
+                    self._send_json(
+                        403,
+                        {
+                            "status": "forbidden",
+                            "error": "Desktop app endpoints are strictly loopback-only (local host machine only).",
+                        },
+                    )
+                    return
             if not self._check_auth(path):
                 return
             body = self._read_json()
 
             try:
+                if path == "/api/v1/app/install":
+                    actual_port = self.server.server_address[1] if hasattr(self.server, "server_address") else bind_port
+                    logo_path = Path(__file__).resolve().parent.parent / "assets" / "logo.png"
+                    res = install_local_desktop_app(
+                        app_name="Roshi's Model Manager",
+                        short_name="Roshi Models",
+                        canonical_hostname=CANONICAL_DAEMON_HOSTNAME,
+                        port=int(actual_port or core.cfg.daemon_port),
+                        logo_path=logo_path if logo_path.exists() else None,
+                        state_dir=core.cfg.state_dir,
+                        create_desktop_shortcut=bool(body.get("create_desktop_shortcut", True)),
+                    )
+                    self._send_json(200 if res.get("installed") else 500, res)
+                    return
+
+                if path == "/api/v1/app/dismiss-install":
+                    self._send_json(200, dismiss_app_install_prompt(core.cfg.state_dir))
+                    return
+
+                if path == "/api/v1/app/open":
+                    actual_port = self.server.server_address[1] if hasattr(self.server, "server_address") else bind_port
+                    res = open_dashboard_window(
+                        app_name="Roshi's Model Manager",
+                        short_name="Roshi Models",
+                        canonical_hostname=CANONICAL_DAEMON_HOSTNAME,
+                        port=int(actual_port or core.cfg.daemon_port),
+                        state_dir=core.cfg.state_dir,
+                        start_path=str(body.get("start_path") or "/"),
+                        prefer_installed=bool(body.get("prefer_installed", True)),
+                        allow_daemon_delegation=False,
+                    )
+                    self._send_json(200, res)
+                    return
+
                 if path == "/api/v1/hosting":
                     try:
                         info = set_hosting_mode(

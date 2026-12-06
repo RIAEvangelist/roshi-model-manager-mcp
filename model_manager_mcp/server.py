@@ -12,7 +12,7 @@ except ImportError:  # pragma: no cover - fallback for mcp 1.x
 
 from .accounts import AccountStore
 from .client import ModelManagerClient, integration_snippets
-from .config import load_config
+from .config import CANONICAL_DAEMON_HOSTNAME, load_config
 from .daemon import (
     install_os_autostart,
     is_daemon_running,
@@ -20,6 +20,7 @@ from .daemon import (
     start_daemon_background,
     stop_daemon_background,
 )
+from .desktop_app import open_dashboard_window
 from .hosting import get_hosting_info, load_hosting_config, set_hosting_mode
 
 mcp = MCPServer(
@@ -77,6 +78,28 @@ def manage_daemon(action: str = "status", dry_run: bool = False) -> str:
     if act == "snippets":
         return _fmt({"base_url": cfg.daemon_base_url, "snippets": integration_snippets(cfg.daemon_base_url)})
     return _fmt({"status": "error", "error": f"Unknown action '{action}'."})
+
+
+@mcp.tool()
+def open_dashboard(prefer_installed: bool = True, start_path: str = "/") -> str:
+    """Open Roshi's Model Manager dashboard as a native chromeless desktop app window.
+
+    Starts the local Supervisor Daemon if not already running, prefers launching an installed
+    local PWA / Desktop App shortcut first, else launches Edge/Chrome/Brave in chromeless
+    `--app=` mode (1120x840 centered). Always returns the canonical https://roshi.models.local/ URL.
+    """
+    cfg = load_config()
+    res = open_dashboard_window(
+        app_name="Roshi's Model Manager",
+        short_name="Roshi Models",
+        canonical_hostname=CANONICAL_DAEMON_HOSTNAME,
+        port=cfg.daemon_port,
+        state_dir=cfg.state_dir,
+        ensure_daemon=lambda: start_daemon_background(cfg),
+        start_path=start_path,
+        prefer_installed=prefer_installed,
+    )
+    return _fmt(res)
 
 
 @mcp.tool()

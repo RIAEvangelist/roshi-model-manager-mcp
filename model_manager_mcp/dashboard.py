@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
-DASHBOARD_HTML = """<!DOCTYPE html>
+from .desktop_app import render_app_install_widget
+
+_DASHBOARD_BODY = """<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#08101c" />
   <title>Roshi's Model Manager — Live Local Dashboard</title>
   <link rel="icon" type="image/png" href="/assets/logo.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <style>
     :root {
       --bg: #08101c;
@@ -503,6 +507,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     } catch (_) {}
     setInterval(refreshAll, 15000);
   </script>
+__ROSHI_APP_INSTALL_WIDGET__
 </body>
 </html>
 """
+
+DASHBOARD_HTML = _DASHBOARD_BODY.replace(
+    "__ROSHI_APP_INSTALL_WIDGET__",
+    render_app_install_widget("Roshi's Model Manager", "https://roshi.models.local/"),
+)
