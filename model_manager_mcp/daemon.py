@@ -56,9 +56,72 @@ class DaemonCore:
         self.registry = RunnerRegistry(cfg, self.db)
         self.supervisor = ModelSupervisor(cfg, self.db, self.registry)
         self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
         self._watchdog_thread: threading.Thread | None = None
+        self._activity_lock = threading.Lock()
+        self._active_sse_clients: int = 0
+        self._last_activity_ts: float = 0.0
+        self._runners_cache: tuple[float, list[dict[str, Any]]] | None = None
 
-    def start_watchdog(self, interval_sec: float = 5.0) -> None:
+    def touch_activity(self) -> None:
+        with self._activity_lock:
+            was_idle = self._is_idle_unlocked()
+            self._last_activity_ts = time.monotonic()
+        if was_idle:
+            self._wake_event.set()
+
+    def sse_client_enter(self) -> None:
+        with self._activity_lock:
+            self._active_sse_clients += 1
+            self._last_activity_ts = time.monotonic()
+        self._wake_event.set()
+
+    def sse_client_exit(self) -> None:
+        with self._activity_lock:
+            self._active_sse_clients = max(0, self._active_sse_clients - 1)
+
+    def _is_idle_unlocked(self, idle_after_sec: float = 30.0) -> bool:
+        if self._active_sse_clients > 0:
+            return False
+        if self._last_activity_ts and (time.monotonic() - self._last_activity_ts) < idle_after_sec:
+            return False
+        return True
+
+    def polling_mode(self) -> dict[str, Any]:
+        with self._activity_lock:
+            sse_count = self._active_sse_clients
+            recent_api = bool(self._last_activity_ts and (time.monotonic() - self._last_activity_ts) < 30.0)
+        has_work = self.supervisor.has_active_workload()
+        active = bool(sse_count > 0 or recent_api or has_work)
+        return {
+            "mode": "active" if active else "idle",
+            "active_sse_clients": sse_count,
+            "recent_api_activity": recent_api,
+            "active_workload": has_work,
+        }
+
+    def get_runners_cached(self, *, force: bool = False, ttl_sec: float = 120.0) -> list[dict[str, Any]]:
+        now = time.monotonic()
+        with self._activity_lock:
+            if not force and self._runners_cache is not None and (now - self._runners_cache[0]) < ttl_sec:
+                return list(self._runners_cache[1])
+        runners = self.registry.detect_all(persist=True)
+        with self._activity_lock:
+            self._runners_cache = (time.monotonic(), list(runners))
+        return runners
+
+    def invalidate_runners_cache(self) -> None:
+        with self._activity_lock:
+            self._runners_cache = None
+
+    def start_watchdog(
+        self,
+        active_interval_sec: float = 5.0,
+        idle_interval_sec: float = 60.0,
+        interval_sec: float | None = None,
+    ) -> None:
+        if interval_sec is not None:
+            active_interval_sec = float(interval_sec)
         if self._watchdog_thread and self._watchdog_thread.is_alive():
             return
         _register_model_manager_autostart(self.cfg)
@@ -66,16 +129,29 @@ class DaemonCore:
         def _loop() -> None:
             while not self._stop_event.is_set():
                 try:
-                    self.supervisor.refresh_telemetry()
+                    pm = self.polling_mode()
+                    if pm["mode"] == "active":
+                        self.supervisor.refresh_telemetry(force=False, max_age_sec=3.0)
+                        wait_for = active_interval_sec
+                    else:
+                        wait_for = idle_interval_sec
                 except Exception:
-                    pass
-                self._stop_event.wait(interval_sec)
+                    wait_for = active_interval_sec
+
+                self._wake_event.clear()
+                deadline = time.monotonic() + wait_for
+                while not self._stop_event.is_set() and not self._wake_event.is_set():
+                    rem = deadline - time.monotonic()
+                    if rem <= 0:
+                        break
+                    self._wake_event.wait(min(rem, 1.0))
 
         self._watchdog_thread = threading.Thread(target=_loop, daemon=True, name="mm-watchdog")
         self._watchdog_thread.start()
 
     def stop_watchdog(self) -> None:
         self._stop_event.set()
+        self._wake_event.set()
 
     def doctor(self) -> dict[str, Any]:
         telemetry = self.supervisor.refresh_telemetry()
@@ -273,7 +349,17 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                     return
 
             if path == "/api/v1/health":
-                self._send_json(200, {"status": "ok", "pid": os.getpid(), "dashboard_url": core.cfg.daemon_base_url})
+                pm = core.polling_mode()
+                self._send_json(
+                    200,
+                    {
+                        "status": "ok",
+                        "pid": os.getpid(),
+                        "dashboard_url": core.cfg.daemon_base_url,
+                        "polling_mode": pm["mode"],
+                        "active_sse_clients": pm["active_sse_clients"],
+                    },
+                )
                 return
 
             if path == "/api/v1/hosting":
@@ -297,9 +383,10 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                 self.send_header("Cache-Control", "no-cache")
                 self.send_header("Connection", "keep-alive")
                 self.end_headers()
+                core.sse_client_enter()
                 try:
                     for _ in range(360):  # up to ~30 min per SSE connection before clean reconnect
-                        snap = core.supervisor.get_running_status()
+                        snap = core.supervisor.get_running_status(max_age_sec=2.5)
                         msg = f"event: status\ndata: {json.dumps(snap, default=str)}\n\n".encode("utf-8")
                         self.wfile.write(msg)
                         self.wfile.flush()
@@ -307,10 +394,15 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                             break
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
+                finally:
+                    core.sse_client_exit()
                 return
 
+            core.touch_activity()
+
             if path == "/api/v1/status":
-                self._send_json(200, core.supervisor.get_running_status())
+                force = qs.get("force", ["0"])[0].lower() in ("1", "true", "yes")
+                self._send_json(200, core.supervisor.get_running_status(max_age_sec=2.0, force=force))
                 return
 
             if path == "/api/v1/doctor":
@@ -318,7 +410,8 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                 return
 
             if path == "/api/v1/runners":
-                self._send_json(200, {"status": "ok", "runners": core.registry.detect_all(persist=True)})
+                force = qs.get("refresh", ["0"])[0].lower() in ("1", "true", "yes")
+                self._send_json(200, {"status": "ok", "runners": core.get_runners_cached(force=force)})
                 return
 
             if path == "/api/v1/models":
@@ -602,6 +695,7 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                         build_from_source=bool(body.get("build_from_source", False)),
                         cuda_arch=body.get("cuda_arch"),
                     )
+                    core.invalidate_runners_cache()
                     self._send_json(200, res)
                     return
 
@@ -613,6 +707,23 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                         runner_id=str(body.get("runner_id", "")),
                         dry_run=bool(body.get("dry_run", True)),
                     )
+                    core.invalidate_runners_cache()
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/runners/custom/add":
+                    res = core.registry.add_custom_runner(body)
+                    core.invalidate_runners_cache()
+                    core.db.add_event("runner_added", f"Added custom runner adapter '{res['runner_id']}'.", res)
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/runners/custom/remove":
+                    rid = str(body.get("runner_id", ""))
+                    res = core.registry.remove_custom_runner(rid)
+                    core.invalidate_runners_cache()
+                    if res.get("status") == "removed":
+                        core.db.add_event("runner_removed", f"Removed custom runner adapter '{rid}'.", res)
                     self._send_json(200, res)
                     return
 
@@ -695,6 +806,22 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
                         pid=int(body.get("pid", 0)),
                         dry_run=bool(body.get("dry_run", True)),
                         actor=str(body.get("actor", "user")),
+                        include_children=bool(body.get("include_children", True)),
+                    )
+                    if res.get("status") == "stopped":
+                        time.sleep(0.25)
+                        core.supervisor.refresh_telemetry(force=True)
+                    self._send_json(200, res)
+                    return
+
+                if path == "/api/v1/vram/reclaim":
+                    res = core.supervisor.reclaim_vram(
+                        unload_managed=bool(body.get("unload_managed", True)),
+                        unload_ollama=bool(body.get("unload_ollama", True)),
+                        stop_pids=[int(x) for x in (body.get("stop_pids") or [])],
+                        reset_gpu_pids=[int(x) for x in (body.get("reset_gpu_pids") or [])],
+                        dry_run=bool(body.get("dry_run", True)),
+                        actor=str(body.get("actor", "user")),
                     )
                     self._send_json(200, res)
                     return
@@ -746,7 +873,26 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
             except Exception as exc:
                 self._send_json(500, {"status": "error", "error": str(exc)})
 
-    server = ThreadingHTTPServer((bind_host, bind_port), Handler)
+    from .hosting import CANONICAL_HOSTNAME as _LAN_CANON_HOST
+    from .lan_share import wrap_handler_with_lan_share
+
+    def _lan_state(_h: Any) -> dict[str, Any]:
+        hc = load_hosting_config(core.cfg.state_dir)
+        tok = str(core.cfg.daemon_token or hc.get("bearer_token") or "").strip()
+        return {
+            "intranet_enabled": str(hc.get("mode") or "local_only") == "intranet" or bind_host in ("0.0.0.0", "::"),
+            "require_auth": bool(hc.get("require_auth", True)),
+            "bearer_token": tok,
+            "port": int(bind_port),
+        }
+
+    wrapped_handler = wrap_handler_with_lan_share(
+        Handler,
+        service_name="Roshi's Model Manager",
+        local_hostname=_LAN_CANON_HOST,
+        get_state_fn=_lan_state,
+    )
+    server = ThreadingHTTPServer((bind_host, bind_port), wrapped_handler)
     server.daemon_threads = True
     return server
 
