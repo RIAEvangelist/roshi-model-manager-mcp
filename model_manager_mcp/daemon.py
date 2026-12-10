@@ -892,7 +892,13 @@ def build_http_server(core: DaemonCore, host: str | None = None, port: int | Non
         local_hostname=_LAN_CANON_HOST,
         get_state_fn=_lan_state,
     )
-    server = ThreadingHTTPServer((bind_host, bind_port), wrapped_handler)
+    from .lan_share import bind_http_server_with_fallback
+
+    server, actual_port, fell_back = bind_http_server_with_fallback(
+        ThreadingHTTPServer, bind_host, bind_port, wrapped_handler
+    )
+    if fell_back and actual_port > 0:
+        core.cfg.daemon_port = actual_port
     server.daemon_threads = True
     return server
 
