@@ -325,7 +325,7 @@ def test_auth_json_valid_and_huggingface_only() -> None:
 
 
 def test_version_consistency_across_manifests() -> None:
-    assert __version__ == "0.3.0"
+    assert __version__ == "0.3.1"
     assert f'version = "{__version__}"' in (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))["version"] == __version__
     server_json = json.loads((REPO_ROOT / "server.json").read_text(encoding="utf-8"))

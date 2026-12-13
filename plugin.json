@@ -1,7 +1,7 @@
 {
   "name": "roshi-model-manager-mcp",
   "displayName": "Roshi's Model Manager MCP",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "100% local universal AI model manager and collaborative orchestrator across LLMs, decision/eval models, speech/ASR/TTS, image, video, music, and sound runners — with deduplicated discovery, task resolution, Smart VRAM governance, leases, queues, and a live localhost status dashboard.",
   "author": {
     "name": "RIAEvangelist (Roshi)",

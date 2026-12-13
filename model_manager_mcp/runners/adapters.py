@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -148,7 +149,7 @@ class OnnxRuntimeAdapter(RunnerAdapter):
     formats = ("onnx",)
     default_port = 8085
     install_strategy = "isolated_venv"
-    pip_packages = ("onnxruntime", "transformers", "tokenizers", "numpy", "huggingface-hub")
+    pip_packages = ("onnxruntime-gpu", "onnxruntime-genai", "optimum[onnxruntime]", "transformers", "numpy")
     supports_quantize = True
 
     def detect(self) -> dict[str, Any]:
@@ -210,8 +211,6 @@ class OnnxRuntimeAdapter(RunnerAdapter):
             str(model.get("modality", "decision")),
             "--port",
             str(use_port),
-            "--device",
-            "cpu" if gpu_layers == 0 else "auto",
         ]
         if extra_args:
             cmd.extend(extra_args)
@@ -222,7 +221,7 @@ class OnnxRuntimeAdapter(RunnerAdapter):
             health_url=f"http://127.0.0.1:{use_port}/health",
             port=use_port,
             env=dict(extra_env or {}),
-            notes="Runs ONNX Runtime worker (/v1/embeddings, /v1/rerank, /v1/classify for DeBERTa/ModernBERT/HHEM/embeddings).",
+            notes="Runs ONNX Runtime worker (DeBERTa/Luna decision models, embeddings, rerankers, Kokoro TTS).",
         )
 
 
@@ -236,35 +235,52 @@ class TransformersAdapter(RunnerAdapter):
     pip_packages = ("torch", "transformers", "accelerate", "safetensors", "sentencepiece")
     supports_quantize = True
 
+    def _candidate_pythons(self) -> list[Path]:
+        suffix = Path("Scripts/python.exe") if sys.platform == "win32" else Path("bin/python")
+        cands = [self.venv_python()]
+        home = Path.home()
+        for rel in (
+            home / ".cache" / "roshi-speech-mcp" / "venv-quality" / suffix,
+            home / ".cache" / "roshi-transcription-mcp" / "venv" / suffix,
+            home / ".cache" / "roshi-diarization-mcp" / "venv" / suffix,
+        ):
+            if rel not in cands:
+                cands.append(rel)
+        return cands
+
     def detect(self) -> dict[str, Any]:
-        py = self.venv_python()
         installed = False
         version = None
         cuda_ok = False
-        if py.exists():
+        found_py: Path | None = None
+        for py in self._candidate_pythons():
+            if not py.exists():
+                continue
             try:
                 proc = subprocess.run(
                     [
                         str(py),
                         "-c",
-                        "import transformers, torch, json; print(json.dumps({'t': transformers.__version__, 'torch': torch.__version__, 'cuda': torch.cuda.is_available()}))",
+                        "import importlib.metadata as m, json; t=m.version('transformers'); th=m.version('torch'); print(json.dumps({'t': t, 'torch': th, 'cuda': '+cu' in th}))",
                     ],
                     capture_output=True,
                     text=True,
-                    timeout=8.0,
+                    timeout=5.0,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 if proc.returncode == 0 and proc.stdout.strip():
                     info = json.loads(proc.stdout.strip().splitlines()[-1])
                     installed = True
+                    found_py = py
                     version = f"transformers {info.get('t')} / torch {info.get('torch')}"
                     cuda_ok = bool(info.get("cuda"))
+                    break
             except Exception:
-                pass
+                continue
         return self.status_dict(
             installed=installed,
-            binary_path=str(py) if installed else None,
-            venv_path=str(self.managed_venv_dir) if self.managed_venv_dir.exists() else None,
+            binary_path=str(found_py) if installed and found_py else None,
+            venv_path=str(found_py.parent.parent) if installed and found_py else (str(self.managed_venv_dir) if self.managed_venv_dir.exists() else None),
             version=version,
             extra_caps={"cuda_available": cuda_ok},
         )
@@ -294,8 +310,6 @@ class TransformersAdapter(RunnerAdapter):
             str(model.get("modality", "decision")),
             "--port",
             str(use_port),
-            "--device",
-            "cpu" if gpu_layers == 0 else "auto",
         ]
         if extra_args:
             cmd.extend(extra_args)
@@ -306,23 +320,43 @@ class TransformersAdapter(RunnerAdapter):
             health_url=f"http://127.0.0.1:{use_port}/health",
             port=use_port,
             env=dict(extra_env or {}),
-            notes="Runs local Transformers worker (/v1/embeddings, /v1/rerank, /v1/classify for DeBERTa/HHEM/rerankers/embeddings).",
+            notes="Runs local Transformers worker (calibrated DeBERTa/Luna decision & eval models, rerankers, embeddings, PyTorch models).",
         )
 
 
 class NemoSpeechAdapter(RunnerAdapter):
     runner_id = "nemo-speech.cpp"
-    display_name = "NeMo-Speech.cpp (Parakeet / Nemotron ASR & Diarization)"
-    modalities = ("asr", "diarization")
+    display_name = "NeMo-Speech.cpp (Parakeet / Nemotron ASR, Diarization & Magpie TTS)"
+    modalities = ("asr", "diarization", "tts")
     formats = ("nemo", "gguf")
     default_port = 8083
     install_strategy = "prebuilt_binary"
-    github_repo = "NVIDIA/NeMo"
+    github_repo = "NVIDIA/NeMo-Speech.cpp"
     supports_source_build = True
 
+    def _find_nemo_binary(self) -> Path | None:
+        env_bin = os.environ.get("ROSHI_NEMO_SPEECH_BIN") or os.environ.get("NEMO_SPEECH_BIN")
+        if env_bin and Path(env_bin).exists():
+            return Path(env_bin)
+        found = self._find_binary(("nemo-speech", "nemo_speech"))
+        if found:
+            return found
+        local_app = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+        for cand in (
+            local_app / "Programs" / "NeMoSpeech" / "bin" / "nemo-speech.exe",
+            local_app / "Programs" / "NeMoSpeech" / "bin" / "nemo-speech",
+            Path("/usr/local/bin/nemo-speech"),
+            Path.home() / ".local" / "bin" / "nemo-speech",
+        ):
+            if cand.exists():
+                return cand
+        return None
+
     def detect(self) -> dict[str, Any]:
-        binary = self._find_binary(("nemo-speech", "nemo_speech"))
-        version = self._probe_version(binary, ["--help"]) if binary else None
+        binary = self._find_nemo_binary()
+        version = self._probe_version(binary, ["--version"]) if binary else None
+        if binary and not version:
+            version = self._probe_version(binary, ["--help"])
         return self.status_dict(
             installed=bool(binary),
             binary_path=str(binary) if binary else None,
@@ -339,7 +373,7 @@ class NemoSpeechAdapter(RunnerAdapter):
         extra_args: list[str] | None = None,
         extra_env: dict[str, str] | None = None,
     ) -> LaunchSpec:
-        binary = self._find_binary(("nemo-speech", "nemo_speech"))
+        binary = self._find_nemo_binary()
         if not binary:
             raise RuntimeError("nemo-speech not installed. Run manage_runners(action='install', runner_id='nemo-speech.cpp').")
         cmd = [str(binary), "--model", str(model["file_path"]), *(extra_args or [])]
@@ -363,9 +397,8 @@ class WhisperCppAdapter(RunnerAdapter):
     supports_source_build = True
 
     def detect(self) -> dict[str, Any]:
-        # Avoid bare "main" on Windows where C:\Windows\System32\main.CPL matches via PATHEXT
-        candidates = ("whisper-server", "whisper-cli") if sys.platform == "win32" else ("whisper-server", "whisper-cli", "main")
-        server = self._find_binary(candidates)
+        names = ("whisper-server", "whisper-cli") if sys.platform == "win32" else ("whisper-server", "whisper-cli", "main")
+        server = self._find_binary(names)
         version = self._probe_version(server, ["--help"]) if server else None
         return self.status_dict(
             installed=bool(server),
@@ -431,7 +464,40 @@ class StableDiffusionCppAdapter(RunnerAdapter):
             raise RuntimeError("stable-diffusion.cpp not installed. Run manage_runners(action='install', runner_id='stable-diffusion.cpp').")
         use_port = port or self.default_port
         is_server = "server" in binary.name.lower()
-        cmd = [str(binary), "-m", str(model["file_path"])]
+        model_path = Path(str(model["file_path"]))
+        low_name = model_path.name.lower()
+        is_flux = "flux" in low_name or "schnell" in low_name
+        if is_flux:
+            cmd = [str(binary), "--diffusion-model", str(model_path)]
+            # Auto-discover shared FLUX companions (ae.safetensors, clip_l, t5xxl)
+            search_dirs = [
+                model_path.parent,
+                model_path.parent.parent / "flux-companions",
+                Path.home() / "RoshiModels" / "image" / "flux-companions",
+            ]
+            def _find_comp(*patterns: str) -> Path | None:
+                for d in search_dirs:
+                    if not d.exists():
+                        continue
+                    for pat in patterns:
+                        hits = sorted(d.glob(pat))
+                        if hits:
+                            return hits[0]
+                return None
+            vae = _find_comp("ae.safetensors", "*vae*.safetensors", "*ae*.safetensors")
+            clip_l = _find_comp("clip_l.safetensors", "*clip_l*.safetensors")
+            t5xxl = _find_comp("t5xxl*.safetensors", "t5xxl*.gguf", "*t5*.safetensors", "*t5*.gguf")
+            if vae:
+                cmd.extend(["--vae", str(vae)])
+            if clip_l:
+                cmd.extend(["--clip_l", str(clip_l)])
+            if t5xxl:
+                cmd.extend(["--t5xxl", str(t5xxl)])
+            cmd.extend(["--diffusion-fa"])
+            if "schnell" in low_name:
+                cmd.extend(["--cfg-scale", "1.0", "--steps", "4"])
+        else:
+            cmd = [str(binary), "-m", str(model_path)]
         if is_server:
             cmd.extend(["--listen-ip", "127.0.0.1", "--listen-port", str(use_port)])
         if extra_args:

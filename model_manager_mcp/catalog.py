@@ -525,10 +525,12 @@ def estimate_vram_mb(size_bytes: int, modality: str, fmt: str) -> int:
 
 def _discover_scan_roots(cfg: ManagerConfig) -> list[tuple[str, Path]]:
     home = Path.home()
+    local_app = Path(os.environ.get("LOCALAPPDATA") or (home / "AppData" / "Local"))
     candidates: list[tuple[str, Path]] = [
         ("vault", cfg.vault_dir),
         ("local", home / "models"),
         ("roshi_speech", home / ".cache" / "roshi-speech-mcp"),
+        ("roshi_transcription", local_app / "NeMoSpeech" / "models"),
         ("roshi_transcription", home / ".cache" / "nemo-speech"),
         ("lmstudio", home / ".lmstudio" / "models"),
         ("lmstudio", home / ".cache" / "lm-studio" / "models"),

@@ -17,7 +17,7 @@ import psutil
 from .catalog import find_models_for_task
 from .config import ManagerConfig
 from .db import ModelManagerDB, utc_ts
-from .hardware import get_system_telemetry
+from .hardware import get_system_telemetry, invalidate_hardware_caches
 from .runners.registry import RunnerRegistry
 from .vram_governor import build_memory_plan
 
@@ -49,6 +49,9 @@ class ModelSupervisor:
         self._procs: dict[str, subprocess.Popen[Any]] = {}
         self._external_registered: dict[str, dict[str, Any]] = {}
         self._last_telemetry: dict[str, Any] = {}
+        self._last_telemetry_ts: float = 0.0
+        self._last_ext_sig: tuple[Any, ...] = ()
+        self._last_ext_db_write_ts: float = 0.0
 
     def _active_managed_pids(self) -> set[int]:
         pids: set[int] = set()
@@ -57,9 +60,27 @@ class ModelSupervisor:
                 pids.add(int(inst["pid"]))
         return pids
 
-    def refresh_telemetry(self) -> dict[str, Any]:
+    def has_active_workload(self) -> bool:
+        """Fast SQLite-only check for whether any managed model, lease, or queue item needs supervision."""
+        return bool(
+            self.db.list_instances(active_only=True)
+            or self.db.list_leases(purge_expired=True)
+            or self.db.list_queue(active_only=True)
+        )
+
+    def refresh_telemetry(self, *, force: bool = False, max_age_sec: float = 2.0) -> dict[str, Any]:
         """Reconcile managed PIDs, scan external GPU processes, check idle TTLs, and promote ready queue items."""
         with self._lock:
+            now_mono = time.monotonic()
+            if force:
+                invalidate_hardware_caches()
+            elif (
+                max_age_sec > 0
+                and self._last_telemetry
+                and (now_mono - self._last_telemetry_ts) < max_age_sec
+            ):
+                return self._last_telemetry
+
             active = self.db.list_instances(active_only=True)
             managed_pids: set[int] = set()
             for inst in active:
@@ -118,8 +139,15 @@ class ModelSupervisor:
                     )
 
             telemetry["external_processes"] = ext_list
-            self.db.replace_external_processes([p for p in ext_list if p.get("pid")])
+            valid_ext = [p for p in ext_list if p.get("pid")]
+            ext_sig = tuple(sorted((int(p["pid"]), int(p.get("vram_mb") or 0), str(p.get("detected_kind") or "")) for p in valid_ext))
+            done_mono = time.monotonic()
+            if ext_sig != self._last_ext_sig or (done_mono - self._last_ext_db_write_ts) >= 30.0:
+                self.db.replace_external_processes(valid_ext)
+                self._last_ext_sig = ext_sig
+                self._last_ext_db_write_ts = done_mono
             self._last_telemetry = telemetry
+            self._last_telemetry_ts = done_mono
 
             # Enforce idle TTL on unpinned managed instances with zero active leases
             now = utc_ts()
@@ -151,8 +179,8 @@ class ModelSupervisor:
 
             return telemetry
 
-    def get_running_status(self) -> dict[str, Any]:
-        telemetry = self.refresh_telemetry()
+    def get_running_status(self, *, max_age_sec: float = 2.0, force: bool = False) -> dict[str, Any]:
+        telemetry = self.refresh_telemetry(force=force, max_age_sec=max_age_sec)
         instances = self.db.list_instances(active_only=True)
         leases = self.db.list_leases(purge_expired=True)
         leases_by_inst: dict[str, list[dict[str, Any]]] = {}
@@ -178,18 +206,28 @@ class ModelSupervisor:
             "hardware": {
                 "os": telemetry["os"],
                 "arch": telemetry["arch"],
+                "cpu_name": telemetry.get("cpu_name"),
+                "cpu_cores_logical": telemetry.get("cpu_cores_logical"),
+                "cpu_cores_physical": telemetry.get("cpu_cores_physical"),
+                "cpu_used_pct": telemetry.get("cpu_used_pct", 0.0),
+                "cpu_ghz": telemetry.get("cpu_ghz"),
                 "ram_total_mb": telemetry["ram_total_mb"],
                 "ram_used_mb": telemetry["ram_used_mb"],
                 "ram_free_mb": telemetry["ram_free_mb"],
                 "ram_used_pct": telemetry["ram_used_pct"],
+                "disk_total_gb": telemetry.get("disk_total_gb"),
+                "disk_used_gb": telemetry.get("disk_used_gb"),
                 "disk_free_gb": telemetry["disk_free_gb"],
+                "disk_used_pct": telemetry.get("disk_used_pct"),
                 "gpu_count": telemetry["gpu_count"],
                 "gpus": telemetry["gpus"],
+                "npus": telemetry.get("npus", []),
                 "vram_total_mb": telemetry["vram_total_mb"],
                 "vram_used_mb": telemetry["vram_used_mb"],
                 "vram_free_mb": telemetry["vram_free_mb"],
             },
             "managed_instances": enriched_instances,
+            "live_external_models": telemetry.get("live_external_models", []),
             "external_processes": telemetry["external_processes"],
             "active_leases": leases,
             "vram_queue": self.db.list_queue(active_only=True),
@@ -673,7 +711,13 @@ class ModelSupervisor:
         )
         return entry
 
-    def approve_external_stop(self, pid: int, dry_run: bool = True, actor: str = "user") -> dict[str, Any]:
+    def approve_external_stop(
+        self,
+        pid: int,
+        dry_run: bool = True,
+        actor: str = "user",
+        include_children: bool = True,
+    ) -> dict[str, Any]:
         """Explicitly stop an unmanaged external GPU/model process ONLY when dry_run=False."""
         if not psutil.pid_exists(pid):
             return {"status": "not_found", "pid": pid}
@@ -686,18 +730,218 @@ class ModelSupervisor:
             return {
                 "status": "dry_run",
                 "process": info,
+                "include_children": include_children,
                 "warning": "This is an UNMANAGED external process. Confirm with the user before calling with dry_run=False.",
             }
         try:
+            children = p.children(recursive=True) if include_children else []
+            for child in children:
+                try:
+                    child.terminate()
+                except psutil.Error:
+                    pass
             p.terminate()
             try:
                 p.wait(timeout=5.0)
             except psutil.TimeoutExpired:
                 p.kill()
-            self.db.add_event("external_stopped", f"Terminated external process PID {pid} ({info['name']}).", info, actor=actor)
-            return {"status": "stopped", "process": info}
+            for child in children:
+                if child.is_running():
+                    try:
+                        child.kill()
+                    except psutil.Error:
+                        pass
+            self.db.add_event(
+                "external_stopped",
+                f"Terminated external process PID {pid} ({info['name']}, include_children={include_children}).",
+                info,
+                actor=actor,
+            )
+            return {"status": "stopped", "process": info, "children_terminated": len(children)}
+        except psutil.AccessDenied:
+            return {
+                "status": "access_denied",
+                "error": f"Access denied stopping PID {pid} ({info['name']}). Process is running elevated or as a Windows Service.",
+                "process": info,
+            }
         except psutil.Error as exc:
             return {"status": "error", "error": str(exc)}
+
+    def unload_ollama_models(self) -> dict[str, Any]:
+        """Gracefully unload all models currently loaded in Ollama VRAM via keep_alive=0 (keeps Ollama running)."""
+        unloaded: list[str] = []
+        errors: list[str] = []
+        try:
+            with httpx.Client(trust_env=False, timeout=2.5) as hc:
+                r = hc.get("http://127.0.0.1:11434/api/ps")
+                if r.status_code != 200:
+                    return {"status": "ok", "unloaded": [], "note": "Ollama not active."}
+                models = r.json().get("models", [])
+                for m in models:
+                    name = str(m.get("name") or m.get("model") or "").strip()
+                    if not name:
+                        continue
+                    try:
+                        ur = hc.post(
+                            "http://127.0.0.1:11434/api/generate",
+                            json={"model": name, "keep_alive": 0},
+                            timeout=5.0,
+                        )
+                        if ur.status_code == 200:
+                            unloaded.append(name)
+                        else:
+                            errors.append(f"{name}: HTTP {ur.status_code}")
+                    except Exception as exc:
+                        errors.append(f"{name}: {exc}")
+        except Exception:
+            return {"status": "ok", "unloaded": [], "note": "Ollama not reachable."}
+        if unloaded:
+            self.db.add_event("ollama_unloaded", f"Unloaded {len(unloaded)} Ollama model(s) from VRAM.", {"models": unloaded})
+        return {"status": "ok", "unloaded": unloaded, "errors": errors}
+
+    def reclaim_vram(
+        self,
+        *,
+        unload_managed: bool = True,
+        unload_ollama: bool = True,
+        stop_pids: list[int] | None = None,
+        reset_gpu_pids: list[int] | None = None,
+        dry_run: bool = True,
+        actor: str = "user",
+    ) -> dict[str, Any]:
+        """Preview or execute Dedicated VRAM reclamation (graceful AI unloads, browser GPU resets, idle background stops)."""
+        tel_before = self.refresh_telemetry(force=True)
+        vram_before = int(tel_before.get("vram_used_mb") or 0)
+
+        protected = {
+            "system", "csrss.exe", "dwm.exe", "wininit.exe", "lsass.exe",
+            "smss.exe", "services.exe", "registry", "winlogon.exe", "explorer.exe",
+            "[insufficient permissions]", "unknown", "",
+        }
+        managed_unpinned = [
+            i for i in self.db.list_instances(active_only=True) if not i.get("pinned")
+        ]
+        live_ollama = [
+            m for m in (tel_before.get("live_external_models") or [])
+            if m.get("source") == "ollama_live_ps" and int(m.get("vram_mb") or 0) > 0
+        ]
+        ext_procs = tel_before.get("external_processes") or []
+
+        candidates: list[dict[str, Any]] = []
+        for p in ext_procs:
+            vmb = int(p.get("vram_mb") or 0)
+            if vmb <= 0:
+                continue
+            pname = str(p.get("process_name") or "")
+            plow = pname.lower()
+            pid = int(p.get("pid") or 0)
+            if pid <= 4 or plow in protected:
+                continue
+            cmd = str(p.get("cmdline") or "").lower()
+            is_gpu_helper = "--type=gpu-process" in cmd and any(
+                b in plow for b in ("chrome", "msedge", "brave", "opera", "vivaldi", "antigravity", "code", "electron")
+            )
+            is_active = float(p.get("gpu_util_pct") or 0.0) >= 1.0
+            default_selected = (not is_active) and (plow not in ("antigravity.exe", "code.exe", "chrome.exe", "msedge.exe"))
+            candidates.append(
+                {
+                    "pid": pid,
+                    "process_name": pname,
+                    "vram_mb": vmb,
+                    "gpu_util_pct": float(p.get("gpu_util_pct") or 0.0),
+                    "gpu_name": p.get("gpu_name"),
+                    "mode": "reset_gpu" if is_gpu_helper else "stop_process",
+                    "safe_note": (
+                        "Resets only the browser GPU helper process (keeps your tabs open)"
+                        if is_gpu_helper
+                        else ("Idle background process (0% GPU)" if not is_active else "Currently active on GPU")
+                    ),
+                    "default_selected": default_selected,
+                }
+            )
+
+        if dry_run:
+            est_free = (
+                sum(int(i.get("measured_vram_mb") or i.get("estimated_vram_mb") or 0) for i in managed_unpinned)
+                + sum(int(m.get("vram_mb") or 0) for m in live_ollama)
+                + sum(int(c["vram_mb"]) for c in candidates if c["default_selected"])
+            )
+            return {
+                "status": "dry_run",
+                "vram_used_before_mb": vram_before,
+                "estimated_reclaim_mb": est_free,
+                "managed_models": [
+                    {
+                        "instance_id": i["instance_id"],
+                        "model_id": i["model_id"],
+                        "vram_mb": int(i.get("measured_vram_mb") or i.get("estimated_vram_mb") or 0),
+                    }
+                    for i in managed_unpinned
+                ],
+                "ollama_models": live_ollama,
+                "process_candidates": candidates,
+            }
+
+        actions_taken: list[dict[str, Any]] = []
+        unloaded_ollama_names: list[str] = []
+        stopped_count = 0
+        reset_count = 0
+        unloaded_managed_count = 0
+
+        if unload_managed:
+            for inst in managed_unpinned:
+                res = self.stop_model(inst["instance_id"], reason="vram_reclaim")
+                actions_taken.append({"action": "unload_managed", "instance_id": inst["instance_id"], "result": res})
+                unloaded_managed_count += 1
+
+        if unload_ollama:
+            ores = self.unload_ollama_models()
+            unloaded_ollama_names = list(ores.get("unloaded") or [])
+            actions_taken.append({"action": "unload_ollama", "result": ores})
+
+        for pid in (reset_gpu_pids or []):
+            rres = self.approve_external_stop(int(pid), dry_run=False, actor=actor, include_children=False)
+            actions_taken.append({"action": "reset_gpu_helper", "pid": int(pid), "result": rres})
+            if rres.get("status") == "stopped":
+                reset_count += 1
+
+        for pid in (stop_pids or []):
+            sres = self.approve_external_stop(int(pid), dry_run=False, actor=actor, include_children=True)
+            actions_taken.append({"action": "stop_process", "pid": int(pid), "result": sres})
+            if sres.get("status") == "stopped":
+                stopped_count += 1
+
+        time.sleep(0.45)
+        tel_after = self.refresh_telemetry(force=True)
+        vram_after = int(tel_after.get("vram_used_mb") or 0)
+        freed_mb = max(0, vram_before - vram_after)
+
+        parts: list[str] = []
+        if unloaded_managed_count:
+            parts.append(f"unloaded {unloaded_managed_count} managed model(s)")
+        if unloaded_ollama_names:
+            parts.append(f"unloaded {len(unloaded_ollama_names)} Ollama model(s)")
+        elif unload_ollama and not (unload_managed or stop_pids or reset_gpu_pids):
+            parts.append("Ollama had no models loaded in VRAM (0 MiB)")
+        if reset_count:
+            parts.append(f"reset {reset_count} browser GPU helper(s)")
+        if stopped_count:
+            parts.append(f"stopped {stopped_count} idle app(s)")
+        summary = ", ".join(parts) if parts else "No changes needed"
+        if freed_mb > 0:
+            summary = f"Freed {freed_mb} MiB Dedicated VRAM ({summary})"
+
+        return {
+            "status": "ok",
+            "message": summary,
+            "vram_used_before_mb": vram_before,
+            "vram_used_after_mb": vram_after,
+            "vram_freed_mb": freed_mb,
+            "unloaded_ollama": unloaded_ollama_names,
+            "stopped_count": stopped_count,
+            "reset_count": reset_count,
+            "actions_taken": actions_taken,
+        }
 
     def get_logs(self, instance_id: str, lines: int = 80) -> dict[str, Any]:
         inst = self.db.get_instance(instance_id)
