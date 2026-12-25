@@ -8,9 +8,10 @@
   <link rel="icon" type="image/png" href="assets/logo.png" />
   <link rel="stylesheet" href="styles.css" />
   <script src="nav.js" defer></script>
+  <script src="app.js" defer></script>
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to content</a>
+  <a class="skip-link" href="#main" data-i18n="skip_to_main">Skip to content</a>
   <header class="site-header">
     <div class="header-inner">
       <a class="site-logo" href="index.html">
@@ -23,16 +24,17 @@
           <span>Menu</span>
         </button>
         <ul id="site-menu" class="site-menu" popover="auto">
-          <li><a href="index.html">Overview</a></li>
-          <li><a href="capabilities.html">Runners & VRAM</a></li>
-          <li><a href="tools.html">MCP Tools</a></li>
-          <li><a href="cli.html" aria-current="page">CLI & Hosts</a></li>
-          <li><a href="https://github.com/RIAEvangelist/roshi-model-manager-mcp">GitHub</a></li>
+          <li><a href="index.html" data-i18n="nav_home">Overview</a></li>
+          <li><a href="capabilities.html" data-i18n="nav_capabilities">Runners & VRAM</a></li>
+          <li><a href="tools.html" data-i18n="nav_tools">MCP Tools</a></li>
+          <li><a href="cli.html" aria-current="page" data-i18n="nav_cli">CLI & Hosts</a></li>
+          <li><a href="https://github.com/RIAEvangelist/roshi-model-manager-mcp" data-i18n="nav_github">GitHub</a></li>
+          <li class="lang-item"><label class="sr-only" for="site-lang-select" data-i18n="lang_label">Language</label><select id="site-lang-select" class="site-lang-select" aria-label="Language"></select></li>
         </ul>
       </nav>
     </div>
   </header>
-  <main id="main">
+  <main id="main" tabindex="-1">
     <section class="hero-copy">
       <h1>CLI &amp; Multi-Host Setup</h1>
       <p class="lead">Works directly across Hermes, OpenClaw, Antigravity, Codex, Claude Code, Cursor, VS Code, or orchestrated via Roshi's Environment MCP.</p>

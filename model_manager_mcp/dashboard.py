@@ -32,10 +32,22 @@ _DASHBOARD_BODY = """<!DOCTYPE html>
       --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     * { box-sizing: border-box; }
+    html, body { max-width: 100%; overflow-x: clip; }
     body {
       margin: 0; font-family: var(--sans); background: var(--bg); color: var(--text);
       line-height: 1.45;
     }
+    .sr-only {
+      position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+      overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+    }
+    .skip-link {
+      position: fixed; top: -120px; left: 16px; z-index: 1200;
+      background: #f2cf83; color: #08101c; padding: 10px 14px; border-radius: 8px;
+      font-weight: 800; font-size: 13px; border: 2px solid #ffffff; text-decoration: none;
+    }
+    .skip-link:focus, .skip-link:focus-visible { top: 12px; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     header {
       display: flex; align-items: center; justify-content: space-between;
       padding: 14px 24px; border-bottom: 1px solid var(--border);
@@ -86,10 +98,12 @@ _DASHBOARD_BODY = """<!DOCTYPE html>
     .filter-btn { font-size: 11px; padding: 3px 9px; border-radius: 999px; }
     .filter-btn.active { border-color: var(--gold); color: var(--gold); }
     @media (max-width: 900px) {
-      header { padding: 12px 14px; }
-      main { padding: 14px 12px 40px; gap: 14px; }
-      .grid-2 { grid-template-columns: 1fr; }
-      .card { padding: 14px; }
+      header { padding: 12px 14px; flex-wrap: wrap; gap: 10px; }
+      .controls { flex-wrap: wrap; }
+      main { padding: 14px 12px 40px; gap: 14px; min-width: 0; }
+      .grid-2 { grid-template-columns: minmax(0, 1fr); }
+      .card { padding: 14px; max-inline-size: 100%; overflow-wrap: anywhere; }
+      .task-row { flex-wrap: wrap; }
     }
     .pill {
       display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; white-space: nowrap;
@@ -169,6 +183,7 @@ _DASHBOARD_BODY = """<!DOCTYPE html>
   </style>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <header>
     <div class="brand">
       <img src="/assets/logo.png" alt="Roshi's Model Manager" style="width:30px;height:30px;object-fit:contain;" />
@@ -183,7 +198,7 @@ _DASHBOARD_BODY = """<!DOCTYPE html>
     </div>
   </header>
 
-  <main>
+  <main id="main-content" tabindex="-1">
     <img src="/assets/roshi-model-manager-mcp-header.png" alt="Roshi's Model Manager MCP" style="display:block;width:100%;height:auto;max-height:460px;object-fit:contain;background:#08101c;border-radius:14px;border:1px solid var(--gold-soft);box-shadow:0 12px 32px rgba(0,0,0,0.45);" />
 
     <!-- 1. System Status -->
@@ -301,7 +316,7 @@ _DASHBOARD_BODY = """<!DOCTYPE html>
 
   <!-- ADD CUSTOM RUNNER MODAL -->
   <div id="addRunnerModal" class="modal-bg" onclick="if(event.target===this) closeAddRunnerModal()">
-    <div class="modal-box" style="max-width:520px;">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-label="Add Custom Runner Adapter" style="max-width:520px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;">
         <h3 style="margin:0;color:var(--gold);font-size:15.5px;">Add Custom Runner Adapter</h3>
         <button class="filter-btn" onclick="closeAddRunnerModal()">Close</button>
@@ -328,7 +343,7 @@ _DASHBOARD_BODY = """<!DOCTYPE html>
 
   <!-- IN-PAGE CONFIRM MODAL (works in embedded webviews where window.confirm is blocked) -->
   <div id="confirmModal" class="modal-bg" onclick="if(event.target===this) resolveConfirm(false)">
-    <div class="modal-box" style="max-width:460px;">
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="confirmTitle" style="max-width:460px;">
       <h3 id="confirmTitle" style="margin:0 0 8px;color:var(--gold);font-size:15.5px;">Confirm Action</h3>
       <p id="confirmMsg" class="muted" style="font-size:13px;margin:0 0 16px;line-height:1.5;white-space:pre-line;"></p>
       <div style="display:flex;justify-content:flex-end;gap:8px;">
@@ -337,9 +352,52 @@ _DASHBOARD_BODY = """<!DOCTYPE html>
       </div>
     </div>
   </div>
-  <div id="toast" class="toast"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
+    function syncModelManagerDashboardLocale() {
+      const supported = ['en', 'es', 'zh-Hans', 'hi', 'ar', 'pt', 'fr', 'ja', 'ko', 'de'];
+      let chosen = null;
+      try {
+        const q = new URLSearchParams(window.location.search || '').get('lang');
+        if (q) chosen = q.trim();
+      } catch (_) {}
+      if (!chosen) {
+        try { chosen = window.localStorage.getItem('roshi_model_manager_site_lang'); } catch (_) {}
+      }
+      if (!chosen && typeof navigator !== 'undefined') {
+        const langs = Array.isArray(navigator.languages) && navigator.languages.length ? navigator.languages : (navigator.language ? [navigator.language] : []);
+        for (const raw of langs) {
+          const lower = String(raw || '').toLowerCase();
+          const exact = supported.find(c => c.toLowerCase() === lower);
+          if (exact) { chosen = exact; break; }
+          try {
+            if (typeof Intl !== 'undefined' && typeof Intl.Locale === 'function') {
+              const loc = new Intl.Locale(raw).maximize();
+              if (loc.language === 'zh') { chosen = 'zh-Hans'; break; }
+              if (supported.includes(loc.language)) { chosen = loc.language; break; }
+            }
+          } catch (_) {}
+          const base = lower.split('-')[0];
+          if (base === 'zh') { chosen = 'zh-Hans'; break; }
+          if (supported.includes(base)) { chosen = base; break; }
+        }
+      }
+      const locale = supported.includes(chosen) ? chosen : 'en';
+      document.documentElement.lang = locale;
+      document.documentElement.dir = locale === 'ar' ? 'rtl' : 'ltr';
+    }
+    syncModelManagerDashboardLocale();
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') {
+        const am = document.getElementById('addRunnerModal');
+        const cm = document.getElementById('confirmModal');
+        const rm = document.getElementById('reclaimModal');
+        if (am && am.classList.contains('open') && typeof closeAddRunnerModal === 'function') closeAddRunnerModal();
+        if (cm && cm.classList.contains('open') && typeof resolveConfirm === 'function') resolveConfirm(false);
+        if (rm && rm.classList.contains('open') && typeof closeReclaimModal === 'function') closeReclaimModal();
+      }
+    });
     const esc = (s) => String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
     const fmtGb = (mb) => (Number(mb || 0) / 1024).toFixed(1);
     const COLLAPSE_KEY = 'roshi_mm_collapsed_v1';
